@@ -1,5 +1,6 @@
 from comment.models import Comment
 from constance import config
+from django.contrib.contenttypes.models import ContentType
 from django.utils.translation import gettext
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
@@ -18,6 +19,23 @@ from ngen.serializers.common.mixins import (
     ArtifactSerializerMixin,
     TagSerializerMixin,
 )
+
+
+def network_admin_detail_link(obj, request=None):
+    """
+    Link to the network admin endpoint of an object (event, case, evidence...),
+    the only one a network admin may follow.
+    """
+    if obj is None:
+        return None
+    view_name = f"networkadmin{obj.__class__.__name__.lower()}-detail"
+    return serializers.HyperlinkedIdentityField(view_name=view_name).get_url(
+        obj=obj, view_name=view_name, request=request, format=None
+    )
+
+
+def network_admin_detail_links(objs, request=None):
+    return [network_admin_detail_link(obj, request) for obj in objs]
 
 
 class EventSerializer(
@@ -122,7 +140,6 @@ class EventSerializer(
         The blocked fields are defined in the config.BLOCKED_FIELDS_EVENT setting.
         If the setting is not defined, an empty list is returned.
         """
-        print(config.BLOCKED_FIELDS_EVENT)
         if not config.BLOCKED_FIELDS_EVENT:
             return []
         return config.BLOCKED_FIELDS_EVENT.split(",")
@@ -183,6 +200,17 @@ class NetworkAdminEventSerializer(EventSerializer):
     evidence = serializers.HyperlinkedRelatedField(
         many=True, read_only=True, view_name="networkadminevidence-detail"
     )
+    # Declared here because the links of the parent serializer point to the
+    # endpoints of the analysts, which a network admin cannot follow
+    case = serializers.HyperlinkedRelatedField(
+        read_only=True, view_name="networkadmincase-detail"
+    )
+    network = serializers.HyperlinkedRelatedField(
+        read_only=True, view_name="networkadminnetwork-detail"
+    )
+    parent = serializers.HyperlinkedRelatedField(
+        read_only=True, view_name="networkadminevent-detail"
+    )
 
     class Meta(EventSerializer.Meta):
         fields = [
@@ -192,8 +220,6 @@ class NetworkAdminEventSerializer(EventSerializer):
         ]
         extra_kwargs = {
             "url": {"view_name": "networkadminevent-detail"},
-            "network": {"view_name": "networkadminnetwork-detail"},
-            "case": {"view_name": "networkadmincase-detail"},
         }
 
 
@@ -373,6 +399,12 @@ class CaseSerializer(
 
 
 class NetworkAdminCaseSerializer(CaseSerializer):
+    """
+    A case as a network admin sees it: only the events of their networks,
+    and every link pointing to the network admin endpoints, which are the
+    ones they are allowed to follow.
+    """
+
     events = serializers.HyperlinkedRelatedField(
         many=True,
         queryset=models.Event.objects.all(),
@@ -380,6 +412,9 @@ class NetworkAdminCaseSerializer(CaseSerializer):
     )
     children = serializers.HyperlinkedRelatedField(
         many=True, read_only=True, view_name="networkadmincase-detail"
+    )
+    parent = serializers.HyperlinkedRelatedField(
+        read_only=True, view_name="networkadmincase-detail"
     )
 
     class Meta(CaseSerializer.Meta):
@@ -391,6 +426,28 @@ class NetworkAdminCaseSerializer(CaseSerializer):
         extra_kwargs = {
             "url": {"view_name": "networkadmincase-detail"},
         }
+
+    def to_representation(self, instance):
+        # The events of other networks are left out, together with their
+        # evidence: the network admin cannot read them, so links would only
+        # break the case view
+        data = super().to_representation(instance)
+        request = self.context["request"]
+        own_events = instance.events.filter(
+            network__contacts__users=request.user
+        ).distinct()
+        data["events"] = network_admin_detail_links(own_events, request)
+        evidence = models.Evidence.objects.filter(
+            content_type=ContentType.objects.get_for_model(models.Event),
+            object_id__in=own_events.values_list("id", flat=True),
+        )
+        data["evidence_events"] = network_admin_detail_links(evidence, request)
+        return data
+
+    def get_evidence(self, obj):
+        return network_admin_detail_links(
+            obj.evidence_case, self.context.get("request")
+        )
 
 
 class CaseSerializerReduced(
@@ -470,7 +527,7 @@ class NetworkAdminEvidenceSerializer(EvidenceSerializer):
         }
 
     def get_related(self, obj):
-        return GenericRelationField(read_only=True).generic_detail_link(
+        return network_admin_detail_link(
             obj.content_object, self.context.get("request")
         )
 

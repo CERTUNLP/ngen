@@ -1,0 +1,406 @@
+import shutil
+import tempfile
+from io import StringIO
+
+from django.contrib.auth.models import Group, Permission
+from django.contrib.contenttypes.models import ContentType
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import call_command
+from django.test import override_settings
+from django.urls import reverse
+from django.utils import timezone
+from rest_framework import status
+from rest_framework.test import APIClient, APITestCase
+
+from ngen.models import (
+    Case,
+    Contact,
+    Evidence,
+    Event,
+    Feed,
+    Network,
+    NetworkEntity,
+    Priority,
+    State,
+    Taxonomy,
+    Tlp,
+    User,
+)
+
+# What the "Network Admin" group of the shipped fixture grants: reading what
+# belongs to the networks of the user, the dashboard, the catalogs the lists
+# need, and marking an event of theirs as solved. Nothing else.
+NETWORK_ADMIN_PERMISSIONS = {
+    "view_event_network_admin",
+    "view_case_network_admin",
+    "view_evidence_network_admin",
+    "view_network_network_admin",
+    "view_networkentity_network_admin",
+    "view_contact_network_admin",
+    "view_dashboard",
+    "view_dashboard_network_admin",
+    "can_mark_event_as_solved",
+    "view_minified_taxonomy",
+    "view_minified_feed",
+    "view_minified_tlp",
+    "view_minified_priority",
+    "view_minified_state",
+    "view_minified_tag",
+    "view_minified_entity",
+}
+
+NETWORK_ADMIN = "/api/networkadmin/"
+
+
+class NetworkAdminTestCase(APITestCase):
+    """
+    A network admin is a user who is a contact of some networks: through the
+    network admin endpoints they see the events, cases, evidence, networks,
+    entities and contacts of those networks, and nothing of anyone else's.
+
+    Not an APITestCaseWithLogin: the client here is the network admin, not
+    the administrator of the fixture.
+    """
+
+    fixtures = [
+        "tests/priority.json",
+        "tests/feed.json",
+        "tests/tlp.json",
+        "tests/user.json",
+        "tests/taxonomy.json",
+        "tests/state.json",
+        "tests/edge.json",
+        "tests/network_entity.json",
+        "tests/network.json",
+        "tests/contact.json",
+        "group.json",
+    ]
+
+    @classmethod
+    def setUpClass(cls):
+        media_root = tempfile.mkdtemp()
+        cls.addClassCleanup(shutil.rmtree, media_root, ignore_errors=True)
+        cls.enterClassContext(override_settings(MEDIA_ROOT=media_root))
+        super().setUpClass()
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.admin = User.objects.get(username="ngen")
+        cls.group = Group.objects.get(name="Network Admin")
+        cls.user = User.objects.create_user(
+            username="netadmin", email="netadmin@ngen.test", password="netadmin"
+        )
+        cls.user.groups.add(cls.group)
+
+        cls.entity = NetworkEntity.objects.create(name="Own entity")
+        cls.other_entity = NetworkEntity.objects.create(name="Other entity")
+        cls.contact = Contact.objects.create(
+            name="Own contact", username="netadmin@ngen.test", type="email"
+        )
+        cls.contact.users.add(cls.user)
+        cls.other_contact = Contact.objects.create(
+            name="Other contact", username="other@ngen.test", type="email"
+        )
+        cls.network = Network.objects.create(
+            cidr="10.10.0.0/16", network_entity=cls.entity
+        )
+        cls.network.contacts.add(cls.contact)
+        cls.other_network = Network.objects.create(
+            cidr="192.168.0.0/16", network_entity=cls.other_entity
+        )
+        cls.other_network.contacts.add(cls.other_contact)
+
+        cls.own_events = [cls.create_event(f"10.10.1.{i}") for i in range(1, 4)]
+        cls.other_event = cls.create_event("192.168.1.1")
+        cls.other_event_2 = cls.create_event("192.168.1.2")
+        for event in cls.own_events + [cls.other_event, cls.other_event_2]:
+            event.refresh_from_db()
+
+        state = State.objects.get(slug="initial")
+        cls.own_case = cls.create_case("own", state, cls.own_events[:2])
+        cls.mixed_case = cls.create_case(
+            "mixed", state, [cls.own_events[2], cls.other_event]
+        )
+        cls.other_case = cls.create_case("other", state, [cls.other_event_2])
+
+        cls.own_evidence = cls.create_evidence(cls.own_events[0], "own")
+        cls.other_evidence = cls.create_evidence(cls.other_event, "other")
+
+    @classmethod
+    def create_event(cls, address):
+        return Event.objects.create(
+            cidr=address,
+            taxonomy=Taxonomy.objects.get(slug="copyright"),
+            feed=Feed.objects.get(slug="csirtamericas"),
+            tlp=Tlp.objects.get(slug="green"),
+            priority=Priority.objects.get(slug="high"),
+            reporter=cls.admin,
+            date=timezone.now(),
+            avoid_auto_merge=True,
+        )
+
+    @classmethod
+    def create_case(cls, name, state, events):
+        case = Case.objects.create(
+            name=name,
+            state=state,
+            priority=Priority.objects.get(slug="high"),
+            tlp=Tlp.objects.get(slug="green"),
+            date=timezone.now(),
+        )
+        for event in events:
+            event.case = case
+            event.save()
+        return case
+
+    @classmethod
+    def create_evidence(cls, event, name):
+        return Evidence.objects.create(
+            file=SimpleUploadedFile(f"{name}.txt", f"{name} evidence".encode()),
+            content_type=ContentType.objects.get_for_model(Event),
+            object_id=event.id,
+        )
+
+    def setUp(self):
+        self.client = self.client_for("netadmin", "netadmin")
+
+    def client_for(self, username, password):
+        client = APIClient()
+        response = client.post(
+            reverse("token-create"),
+            {"username": username, "password": password},
+            format="json",
+        )
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {response.data['access']}")
+        return client
+
+    def url(self, path):
+        return f"{NETWORK_ADMIN}{path}"
+
+    # The group of the fixture
+
+    def test_group_grants_only_reading_and_marking_solved(self):
+        codenames = set(self.group.permissions.values_list("codename", flat=True))
+        self.assertEqual(codenames, NETWORK_ADMIN_PERMISSIONS)
+
+    def test_syncgroups_prune_repairs_an_installation_with_the_old_group(self):
+        """
+        Installations that loaded the previous fixture have a group with the
+        permissions of other roles: syncgroups --prune leaves the shipped set
+        """
+        self.group.permissions.add(
+            *Permission.objects.filter(
+                codename__in=["delete_event_network_admin", "change_taxonomy"]
+            )
+        )
+        self.group.permissions.remove(
+            Permission.objects.get(codename="view_event_network_admin")
+        )
+        call_command(
+            "syncgroups", "--group", "Network Admin", "--prune", stdout=StringIO()
+        )
+        codenames = set(self.group.permissions.values_list("codename", flat=True))
+        self.assertEqual(codenames, NETWORK_ADMIN_PERMISSIONS)
+
+    # Reading what is theirs
+
+    def test_lists_only_what_belongs_to_their_networks(self):
+        expected = {
+            "event/": {e.uuid for e in self.own_events},
+            "case/": {self.own_case.uuid, self.mixed_case.uuid},
+            "network/": {self.network.id},
+            "networkentity/": {self.entity.id},
+            "contact/": {self.contact.id},
+            "evidence/": {self.own_evidence.id},
+        }
+        for path, ids in expected.items():
+            with self.subTest(path=path):
+                response = self.client.get(self.url(path))
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                self.assertEqual(response.data["count"], len(ids))
+                found = {
+                    (
+                        str(r["uuid"])
+                        if "uuid" in r
+                        else r["url"].rstrip("/").split("/")[-1]
+                    )
+                    for r in response.data["results"]
+                }
+                self.assertEqual(found, {str(i) for i in ids})
+
+    def test_what_belongs_to_others_is_not_found(self):
+        for path in [
+            f"event/{self.other_event.id}/",
+            f"case/{self.other_case.id}/",
+            f"network/{self.other_network.id}/",
+            f"networkentity/{self.other_entity.id}/",
+            f"contact/{self.other_contact.id}/",
+            f"evidence/{self.other_evidence.id}/",
+        ]:
+            with self.subTest(path=path):
+                response = self.client.get(self.url(path))
+                self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_links_point_to_the_network_admin_endpoints(self):
+        event = self.client.get(self.url(f"event/{self.own_events[0].id}/")).data
+        for field in ["url", "case", "network"]:
+            self.assertIn(NETWORK_ADMIN, event[field], field)
+        self.assertEqual(len(event["evidence"]), 1)
+        self.assertIn(f"{NETWORK_ADMIN}evidence/", event["evidence"][0])
+
+        evidence = self.client.get(self.url(f"evidence/{self.own_evidence.id}/")).data
+        self.assertIn(f"{NETWORK_ADMIN}evidence/", evidence["url"])
+        self.assertIn(f"{NETWORK_ADMIN}event/", evidence["related"])
+
+        case = self.client.get(self.url(f"case/{self.own_case.id}/")).data
+        self.assertIn(f"{NETWORK_ADMIN}case/", case["url"])
+        self.assertEqual(len(case["events"]), 2)
+        for link in case["events"] + case["evidence_events"]:
+            self.assertIn(f"{NETWORK_ADMIN}", link)
+        self.assertEqual(len(case["evidence_events"]), 1)
+
+    def test_parent_case_links_to_the_network_admin_endpoint(self):
+        # update(): a merge has side effects that are not what is tested here
+        Case.objects.filter(pk=self.mixed_case.pk).update(parent=self.own_case)
+        response = self.client.get(self.url(f"case/{self.mixed_case.id}/"))
+        self.assertEqual(
+            response.data["parent"],
+            f"http://testserver{NETWORK_ADMIN}case/{self.own_case.id}/",
+        )
+
+    def test_search_does_not_match_the_addresses_of_other_networks(self):
+        response = self.client.get(self.url("case/"), {"search": "192.168.1.1"})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 0)
+        response = self.client.get(self.url("case/"), {"search": "mixed"})
+        self.assertEqual(response.data["count"], 1)
+
+    def test_a_shared_case_shows_only_their_events(self):
+        response = self.client.get(self.url(f"case/{self.mixed_case.id}/"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            response.data["events"],
+            [f"http://testserver{NETWORK_ADMIN}event/{self.own_events[2].id}/"],
+        )
+        self.assertEqual(response.data["evidence_events"], [])
+
+    # Not writing, not reading the rest
+
+    def test_cannot_change_anything_through_the_network_admin_endpoints(self):
+        event = self.own_events[0]
+        attempts = [
+            ("post", "event/", {"address_value": "10.10.9.9"}),
+            ("patch", f"event/{event.id}/", {"notes": "x"}),
+            ("put", f"event/{event.id}/", {"notes": "x"}),
+            ("delete", f"event/{event.id}/", None),
+            ("post", "case/", {"name": "x"}),
+            ("patch", f"case/{self.own_case.id}/", {"name": "x"}),
+            ("delete", f"case/{self.own_case.id}/", None),
+            ("patch", f"network/{self.network.id}/", {"cidr": "0.0.0.0/1"}),
+            ("delete", f"network/{self.network.id}/", None),
+            ("post", "network/", {"cidr": "10.20.0.0/16"}),
+            ("patch", f"networkentity/{self.entity.id}/", {"name": "x"}),
+            ("patch", f"contact/{self.contact.id}/", {"name": "x"}),
+            ("post", "evidence/", {}),
+            ("delete", f"evidence/{self.own_evidence.id}/", None),
+        ]
+        for method, path, data in attempts:
+            with self.subTest(method=method, path=path):
+                response = getattr(self.client, method)(
+                    self.url(path), data, format="json"
+                )
+                self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertTrue(Event.objects.filter(pk=event.pk).exists())
+        self.network.refresh_from_db()
+        self.assertEqual(str(self.network.cidr), "10.10.0.0/16")
+
+    def test_the_rest_of_the_api_is_forbidden(self):
+        taxonomy = Taxonomy.objects.get(slug="copyright")
+        attempts = [
+            ("get", "/api/event/"),
+            ("get", f"/api/event/{self.own_events[0].id}/"),
+            ("get", "/api/case/"),
+            ("get", "/api/network/"),
+            ("get", "/api/entity/"),
+            ("get", "/api/contact/"),
+            ("get", "/api/evidence/"),
+            ("get", "/api/user/"),
+            ("get", "/api/minified/user/"),
+            ("get", "/api/minified/case/"),
+            ("get", "/api/emailmessage/"),
+            ("get", "/api/taxonomy/"),
+            ("get", "/api/groups/"),
+            ("get", "/api/permission/"),
+            ("get", "/api/edge/"),
+            ("patch", f"/api/taxonomy/{taxonomy.id}/"),
+            ("delete", f"/api/taxonomy/{taxonomy.id}/"),
+            ("post", "/api/edge/"),
+            ("patch", f"/api/case/{self.own_case.id}/"),
+        ]
+        for method, path in attempts:
+            with self.subTest(method=method, path=path):
+                response = getattr(self.client, method)(path, {}, format="json")
+                self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    # The one thing they may do
+
+    def test_can_mark_their_own_events_as_solved_only(self):
+        own = self.client.post(
+            self.url(f"event/marksolved/{self.own_events[0].uuid}/"), {}, format="json"
+        )
+        self.assertEqual(own.status_code, status.HTTP_200_OK)
+        self.assertEqual(self.own_events[0].solved_marks.count(), 1)
+
+        other = self.client.post(
+            self.url(f"event/marksolved/{self.other_event.uuid}/"), {}, format="json"
+        )
+        self.assertEqual(other.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.other_event.solved_marks.count(), 0)
+
+    # Dashboard
+
+    def dashboard(self, client, path):
+        return client.get(
+            f"/api/dashboard/{path}",
+            {"date_from": "2000-01-01T00:00:00Z", "date_to": "2100-01-01T00:00:00Z"},
+        )
+
+    def test_dashboard_is_scoped_to_their_networks_without_duplicates(self):
+        events = self.dashboard(self.client, "events")
+        self.assertEqual(events.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            {e["uuid"] for e in events.data["events"]},
+            {str(e.uuid) for e in self.own_events},
+        )
+        self.assertEqual(len(events.data["events"]), len(self.own_events))
+
+        cases = self.dashboard(self.client, "cases")
+        self.assertEqual(cases.status_code, status.HTTP_200_OK)
+        uuids = [c["uuid"] for c in cases.data["cases"]]
+        # a case with two of their events is still one case
+        self.assertEqual(
+            sorted(uuids), sorted([str(self.own_case.uuid), str(self.mixed_case.uuid)])
+        )
+
+    def test_dashboard_feeds_and_entities_are_scoped_too(self):
+        feeds = self.dashboard(self.client, "feeds")
+        self.assertEqual(feeds.status_code, status.HTTP_200_OK)
+        self.assertEqual(feeds.data["total_events_count"], len(self.own_events))
+
+        entities = self.dashboard(self.client, "network_entities")
+        self.assertEqual(entities.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [e["name"] for e in entities.data["network_entities"]], [self.entity.name]
+        )
+
+    def test_dashboard_is_not_scoped_for_a_user_who_can_list_every_event(self):
+        analyst = User.objects.create_user(
+            username="analyst", email="analyst@ngen.test", password="analyst"
+        )
+        analyst.user_permissions.add(
+            *Permission.objects.filter(codename__in=["view_dashboard", "view_event"])
+        )
+        client = self.client_for("analyst", "analyst")
+        events = self.dashboard(client, "events")
+        self.assertEqual(events.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(events.data["events"]), len(self.own_events) + 2)

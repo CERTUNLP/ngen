@@ -28,6 +28,7 @@ class EvidenceViewSet(viewsets.ModelViewSet):
 
 
 class NetworkAdminEvidenceViewSet(EvidenceViewSet):
+    serializer_class = serializers.NetworkAdminEvidenceSerializer
     permission_classes = [CustomMethodApiViewPermission]
     required_permissions = {
         "GET": ["ngen.view_evidence_network_admin"],
@@ -366,6 +367,9 @@ class CaseViewSet(BaseCommunicationChannelsViewSet):
 
 class NetworkAdminCaseViewSet(CaseViewSet):
     serializer_class = serializers.NetworkAdminCaseSerializer
+    # Not by the addresses of the events: in a case shared with another
+    # network a hit would reveal an address that is not theirs
+    search_fields = ["name", "uuid"]
     permission_classes = [CustomMethodApiViewPermission]
     required_permissions = {
         "GET": ["ngen.view_case_network_admin"],

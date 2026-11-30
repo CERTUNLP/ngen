@@ -2633,19 +2633,9 @@
     "name": "Network Admin",
     "permissions": [
       [
-        "view_group",
-        "auth",
-        "group"
-      ],
-      [
-        "view_permission",
-        "auth",
-        "permission"
-      ],
-      [
-        "add_artifact",
+        "view_event_network_admin",
         "ngen",
-        "artifact"
+        "event"
       ],
       [
         "view_case_network_admin",
@@ -2653,24 +2643,24 @@
         "case"
       ],
       [
-        "add_communicationchanneltyperelation",
+        "view_evidence_network_admin",
         "ngen",
-        "communicationchanneltyperelation"
+        "evidence"
       ],
       [
-        "change_communicationchanneltyperelation",
+        "view_network_network_admin",
         "ngen",
-        "communicationchanneltyperelation"
+        "network"
       ],
       [
-        "delete_communicationchanneltyperelation",
+        "view_networkentity_network_admin",
         "ngen",
-        "communicationchanneltyperelation"
+        "networkentity"
       ],
       [
-        "view_communicationchanneltyperelation",
+        "view_contact_network_admin",
         "ngen",
-        "communicationchanneltyperelation"
+        "contact"
       ],
       [
         "view_dashboard",
@@ -2678,17 +2668,17 @@
         "custompermissionsupport"
       ],
       [
-        "view_minified_artifact",
+        "view_dashboard_network_admin",
         "ngen",
         "custompermissionsupport"
       ],
       [
-        "view_minified_case",
+        "can_mark_event_as_solved",
         "ngen",
-        "custompermissionsupport"
+        "event"
       ],
       [
-        "view_minified_entity",
+        "view_minified_taxonomy",
         "ngen",
         "custompermissionsupport"
       ],
@@ -2698,59 +2688,29 @@
         "custompermissionsupport"
       ],
       [
-        "view_minified_priority",
-        "ngen",
-        "custompermissionsupport"
-      ],
-      [
-        "view_minified_taxonomy",
-        "ngen",
-        "custompermissionsupport"
-      ],
-      [
         "view_minified_tlp",
         "ngen",
         "custompermissionsupport"
       ],
       [
-        "view_minified_user",
+        "view_minified_priority",
         "ngen",
         "custompermissionsupport"
       ],
       [
-        "add_edge",
+        "view_minified_state",
         "ngen",
-        "edge"
+        "custompermissionsupport"
       ],
       [
-        "view_emailmessage",
+        "view_minified_tag",
         "ngen",
-        "emailmessage"
+        "custompermissionsupport"
       ],
       [
-        "can_mark_event_as_solved",
+        "view_minified_entity",
         "ngen",
-        "event"
-      ],
-      [
-        "delete_event_network_admin",
-        "ngen",
-        "event"
-      ],
-      [
-        "change_network_network_admin",
-        "ngen",
-        "network"
-      ],
-      [
-        "change_taxonomy",
-        "ngen",
-        "taxonomy"
-      ],
-      [
-        "delete_taxonomy",
-        "ngen",
-        "taxonomy"
+        "custompermissionsupport"
       ]
     ]
   }

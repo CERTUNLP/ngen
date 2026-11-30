@@ -180,8 +180,13 @@ class NetworkAdminDashboardPresenter(DashboardPresenter):
     """
 
     def get_events(self):
+        # distinct: the join with the contacts repeats an event for every
+        # contact of its network that belongs to the user
         return (
-            super().get_events().filter(network__contacts__users=self.get_current_user())
+            super()
+            .get_events()
+            .filter(network__contacts__users=self.get_current_user())
+            .distinct()
         )
 
     def get_cases(self):
@@ -189,6 +194,7 @@ class NetworkAdminDashboardPresenter(DashboardPresenter):
             super()
             .get_cases()
             .filter(events__network__contacts__users=self.get_current_user())
+            .distinct()
         )
 
     def get_network_entities(self):
@@ -201,3 +207,5 @@ class NetworkAdminDashboardPresenter(DashboardPresenter):
                 .filter(networks__contacts__users=self.get_current_user())
                 .distinct()
             )
+
+        return self.network_entities
