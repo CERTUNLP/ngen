@@ -1,0 +1,331 @@
+"""
+Data that reaches the application through the api is data: it is not compiled
+as a template, not opened as a path and not fetched from any host.
+"""
+
+import io
+import os
+import shutil
+import tempfile
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+from constance.signals import config_updated
+from django.contrib.auth.models import Permission
+from django.contrib.contenttypes.models import ContentType
+from django.conf import settings
+from django.test import TestCase, override_settings
+from PIL import Image
+from rest_framework.test import APIClient, APITestCase
+
+from ngen import tasks
+from ngen.models import EmailMessage, User
+from ngen.models.common.permission import CustomPermissionSupport
+from ngen.services.contact_lookup import ContactLookupService
+from ngen.templatetags.ngen_tags import encode_static, render_report_content
+
+FIXTURES = ["tests/priority.json", "tests/user.json"]
+
+
+def user_with(username, *codenames):
+    user = User.objects.create_user(
+        username=username, email=f"{username}@ngen.test", password="Secret1!x"
+    )
+    for codename in codenames:
+        user.user_permissions.add(Permission.objects.get(codename=codename))
+    return user
+
+
+def client_for(user):
+    client = APIClient()
+    client.force_authenticate(user)
+    return client
+
+
+class TestReportPlaceholders(TestCase):
+    """
+    The text of a report or the notes of an event is filled in, not compiled.
+    """
+
+    def setUp(self):
+        self.event = SimpleNamespace(
+            address="10.0.0.1",
+            address_value="10.0.0.1",
+            cidr="10.0.0.1/32",
+            domain=None,
+            network="10.0.0.0/8",
+            date="2026-11-30",
+            uuid="u",
+            id=1,
+            taxonomy="Phishing",
+            feed="shodan",
+            tlp="green",
+            priority="high",
+            reporter=SimpleNamespace(password="hash"),
+        )
+
+    def test_the_event_fields_are_filled(self):
+        rendered = render_report_content(
+            "<p>Host {{event.address}} in {{ event.network }}</p>", self.event
+        )
+        self.assertEqual(rendered, "<p>Host 10.0.0.1 in 10.0.0.0/8</p>")
+
+    def test_a_date_is_shown_in_local_time(self):
+        from django.utils import timezone
+
+        self.event.date = timezone.make_aware(
+            timezone.datetime(2026, 11, 30, 23, 30), timezone.utc
+        )
+        with override_settings(
+            TIME_ZONE="America/Argentina/Buenos_Aires", USE_L10N=True
+        ):
+            rendered = render_report_content("{{event.date}}", self.event)
+        self.assertIn("8:30", rendered)
+        self.assertNotIn("+00:00", rendered)
+
+    def test_a_missing_value_is_empty(self):
+        self.assertEqual(render_report_content("[{{event.domain}}]", self.event), "[]")
+
+    def test_tags_and_other_lookups_are_text(self):
+        text = (
+            '{% load ngen_tags %}{% encode_static "/etc/passwd" %} '
+            "{{ event.reporter.password }} {{ 7|add:7 }}"
+        )
+        self.assertEqual(render_report_content(text, self.event), text)
+
+    def test_the_values_are_escaped_and_the_markup_cleaned(self):
+        self.event.address = "<b>x</b>"
+        rendered = render_report_content(
+            "<script>alert(1)</script><img src=x onerror=alert(1)>{{event.address}}",
+            self.event,
+        )
+        self.assertNotIn("<script>", rendered)
+        self.assertNotIn("onerror", rendered)
+        self.assertIn("&lt;b&gt;x&lt;/b&gt;", rendered)
+
+    def test_a_file_outside_the_media_and_static_roots_is_not_read(self):
+        self.assertEqual(encode_static("/etc/passwd"), "")
+        self.assertEqual(encode_static("/etc/../etc/hostname"), "")
+
+
+class TestEmailAttachments(APITestCase):
+    fixtures = FIXTURES
+
+    def test_the_attachments_of_a_message_are_not_taken_from_the_api(self):
+        user = user_with("queuer", "view_emailmessage", "add_emailmessage")
+        response = client_for(user).post(
+            "/api/emailmessage/",
+            {
+                "root_message_id": "<api@ngen.test>",
+                "message_id": "<api@ngen.test>",
+                "senders": [{"name": "t", "email": "t@ngen.test"}],
+                "recipients": [{"name": "to", "email": "to@ngen.test"}],
+                "subject": "Test",
+                "body": "Body",
+                "attachments": [{"name": "passwd", "file": "../../etc/passwd"}],
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(
+            EmailMessage.objects.get(pk=response.data["id"]).attachments, []
+        )
+
+    def test_an_attachment_is_read_from_the_media_root_only(self):
+        with tempfile.TemporaryDirectory() as media_root, override_settings(
+            MEDIA_ROOT=media_root
+        ):
+            inside = tasks.attachment_path("email_attachments/x/a.txt")
+            self.assertTrue(inside.startswith(os.path.realpath(media_root)))
+            for name in (
+                "../../etc/passwd",
+                "/etc/passwd",
+                "email_attachments/../../x",
+            ):
+                with self.assertRaises(ValueError, msg=name):
+                    tasks.attachment_path(name)
+
+
+class TestTeamLogo(APITestCase):
+    fixtures = FIXTURES
+
+    def setUp(self):
+        self.media_root = tempfile.mkdtemp()
+        self.logo_dir = os.path.join(self.media_root, "config")
+        os.makedirs(self.logo_dir)
+        self.logo_path = os.path.join(self.logo_dir, "logo.png")
+        self.override = override_settings(
+            MEDIA_ROOT=self.media_root,
+            LOGO_PATH=self.logo_path,
+            LOGO_WIDE_PATH=os.path.join(self.logo_dir, "logo_wide.png"),
+        )
+        self.override.enable()
+        self.client = client_for(User.objects.get(username="ngen"))
+
+        self.addCleanup(shutil.rmtree, self.media_root, ignore_errors=True)
+
+    def tearDown(self):
+        self.override.disable()
+
+    def png(self):
+        buffer = io.BytesIO()
+        Image.new("RGB", (4, 4)).save(buffer, format="PNG")
+        buffer.seek(0)
+        buffer.name = "logo.png"
+        return buffer
+
+    def test_a_setting_pointing_outside_the_logo_directory_is_ignored(self):
+        # A file of the media tree that is not a logo: the old handler copied
+        # it over the logo and deleted it
+        victim = os.path.join(self.media_root, "evidence.txt")
+        with open(victim, "w") as f:
+            f.write("keep me")
+        for value in ("evidence.txt", "config/../evidence.txt", victim):
+            with patch("ngen.signals.config") as config:
+                config_updated.send(
+                    sender=None, key="TEAM_LOGO", old_value="x", new_value=value
+                )
+            self.assertEqual(
+                config.TEAM_LOGO, settings.CONSTANCE_CONFIG["TEAM_LOGO"][0]
+            )
+            self.assertTrue(os.path.exists(victim), value)
+            self.assertFalse(os.path.exists(self.logo_path), value)
+
+    def test_a_logo_inside_its_directory_is_taken(self):
+        candidate = os.path.join(self.logo_dir, "new.png")
+        Image.new("RGB", (4, 4)).save(candidate, format="PNG")
+        with patch("ngen.signals.config"):
+            config_updated.send(
+                sender=None, key="TEAM_LOGO", old_value="x", new_value="config/new.png"
+            )
+        self.assertTrue(os.path.exists(self.logo_path))
+        self.assertFalse(os.path.exists(candidate))
+
+    def test_a_huge_image_is_refused(self):
+        buffer = io.BytesIO()
+        Image.new("1", (6000, 5000)).save(buffer, format="PNG")
+        buffer.seek(0)
+        buffer.name = "huge.png"
+        response = self.client.put("/api/constance/upload/team_logo", {"file": buffer})
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(os.path.exists(self.logo_path))
+
+    def test_uploading_needs_an_image(self):
+        url = "/api/constance/upload/team_logo"
+        self.assertEqual(self.client.put(url, {}).status_code, 400)
+        text = io.BytesIO(b"<svg onload=alert(1)></svg>")
+        text.name = "logo.svg"
+        self.assertEqual(self.client.put(url, {"file": text}).status_code, 400)
+        self.assertFalse(os.path.exists(self.logo_path))
+
+    def test_uploading_an_image_works(self):
+        response = self.client.put(
+            "/api/constance/upload/team_logo", {"file": self.png()}
+        )
+        self.assertEqual(response.status_code, 204)
+        self.assertTrue(os.path.exists(self.logo_path))
+
+
+class TestContactLookup(APITestCase):
+    fixtures = FIXTURES
+
+    def permission(self, codename):
+        content_type = ContentType.objects.get_for_model(CustomPermissionSupport)
+        return Permission.objects.get_or_create(
+            codename=codename, content_type=content_type, defaults={"name": codename}
+        )[0]
+
+    def test_without_the_full_permission_the_lookup_is_refused(self):
+        user = user_with("whois")
+        user.user_permissions.add(self.permission("can_do_whois"))
+        with patch("ngen.views.tools.whois_lookup.delay") as delay:
+            response = client_for(user).post(
+                "/api/lookup/", {"ip_or_domain": "example.com"}, format="json"
+            )
+        self.assertEqual(response.status_code, 403)
+        delay.assert_not_called()
+
+    def test_with_the_full_permission_the_lookup_is_queued(self):
+        user = user_with("whois")
+        user.user_permissions.add(
+            self.permission("can_do_whois"), self.permission("can_do_whois_full")
+        )
+        with patch("ngen.views.tools.whois_lookup.delay") as delay:
+            delay.return_value.id = "task-1"
+            response = client_for(user).post(
+                "/api/lookup/", {"ip_or_domain": "example.com"}, format="json"
+            )
+        self.assertEqual(response.status_code, 202)
+        delay.assert_called_once_with("example.com", scope=None)
+
+    def test_the_security_txt_is_only_fetched_from_a_public_web_host(self):
+        public = [(2, 1, 6, "", ("93.184.216.34", 0))]
+        private = [(2, 1, 6, "", ("10.0.0.1", 0))]
+        validate = ContactLookupService.validate_securitytxt_url
+        with patch(
+            "ngen.services.contact_lookup.socket.getaddrinfo", return_value=public
+        ):
+            self.assertTrue(validate("https://example.com/.well-known/security.txt"))
+            self.assertFalse(
+                validate("https://example.com:8443/.well-known/security.txt")
+            )
+            self.assertFalse(validate("ftp://example.com/.well-known/security.txt"))
+        with patch(
+            "ngen.services.contact_lookup.socket.getaddrinfo", return_value=private
+        ):
+            self.assertFalse(validate("https://intranet.test/.well-known/security.txt"))
+        for url in (
+            "http://127.0.0.1/.well-known/security.txt",
+            "http://169.254.169.254/latest/meta-data",
+            "http://[::1]/.well-known/security.txt",
+            "http://10.0.0.1:80/.well-known/security.txt",
+        ):
+            self.assertFalse(validate(url), url)
+
+    def test_a_redirect_is_only_followed_to_a_public_host(self):
+        public = [(2, 1, 6, "", ("93.184.216.34", 0))]
+        private = [(2, 1, 6, "", ("10.0.0.1", 0))]
+
+        def resolve(hostname, *args):
+            return private if hostname == "intranet.test" else public
+
+        with patch(
+            "ngen.services.contact_lookup.socket.getaddrinfo", side_effect=resolve
+        ), patch("ngen.services.contact_lookup.requests.get") as get:
+            response = get.return_value.__enter__.return_value
+            response.status_code = 302
+            response.headers = {"Location": "http://intranet.test/security.txt"}
+            result = ContactLookupService.securitytxt_lookup("example.com", "DOMAIN")
+        self.assertEqual(result, {"error": "No security.txt found."})
+        self.assertEqual(get.call_count, 1)
+        self.assertFalse(get.call_args.kwargs["allow_redirects"])
+        self.assertEqual(get.call_args.kwargs["timeout"], 10)
+
+    def test_one_redirect_to_a_public_host_is_followed(self):
+        redirect = MagicMock(status_code=301, headers={"Location": "/security.txt"})
+        final = MagicMock(status_code=200, encoding="utf-8")
+        final.raw.read.return_value = b"Contact: mailto:abuse@example.com\n"
+        answers = []
+        for answer in (redirect, final):
+            context = MagicMock()
+            context.__enter__.return_value = answer
+            answers.append(context)
+        with patch(
+            "ngen.services.contact_lookup.socket.getaddrinfo",
+            return_value=[(2, 1, 6, "", ("93.184.216.34", 0))],
+        ), patch(
+            "ngen.services.contact_lookup.requests.get", side_effect=answers
+        ) as get:
+            result = ContactLookupService.securitytxt_lookup("example.com", "DOMAIN")
+        self.assertEqual(result["abuse_emails"], ["abuse@example.com"])
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(get.call_args.args[0], "https://example.com/security.txt")
+
+    def test_a_private_host_is_not_requested(self):
+        with patch("ngen.services.contact_lookup.socket.getaddrinfo") as resolve, patch(
+            "ngen.services.contact_lookup.requests.get"
+        ) as get:
+            resolve.return_value = [(2, 1, 6, "", ("10.0.0.1", 0))]
+            result = ContactLookupService.securitytxt_lookup("intranet.test", "DOMAIN")
+        self.assertEqual(result, {"error": "No security.txt found."})
+        get.assert_not_called()

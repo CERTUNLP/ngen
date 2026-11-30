@@ -6,7 +6,9 @@ from auditlog.models import LogEntry
 from django.contrib.contenttypes.models import ContentType
 from django.urls import reverse
 from django.views.generic import TemplateView
+from PIL import Image
 from rest_framework import filters, permissions, status, viewsets, serializers
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.parsers import MultiPartParser
@@ -22,7 +24,7 @@ from ngen.permissions import (
     CustomMethodApiViewPermission,
     CustomModelPermissions,
 )
-from project import settings
+from django.conf import settings
 from ngen.tasks import whois_lookup, export_events_for_email_task, internal_address_info
 
 
@@ -311,17 +313,48 @@ class TeamLogoFileUploadView(APIView):
     permission_classes = [CustomApiViewPermission]
     required_permissions = ["ngen.change_constance"]
 
+    MAX_LOGO_SIZE = 2 * 1024 * 1024
+    # Pillow only refuses an image above twice its own bomb limit; the signal
+    # handler decodes the logo to make the thumbnail, so the size is capped here
+    MAX_LOGO_PIXELS = 25_000_000
+    LOGO_FORMATS = ("PNG", "JPEG", "MPO", "GIF", "WEBP")
+
     def put(self, request, format=None):
-        file_obj = request.data["file"]
+        file_obj = request.data.get("file")
+        if file_obj is None or not hasattr(file_obj, "chunks"):
+            return Response(
+                {"detail": "A file is required."}, status=status.HTTP_400_BAD_REQUEST
+            )
+        if file_obj.size > self.MAX_LOGO_SIZE:
+            return Response(
+                {"detail": "The logo must be smaller than 2 MB."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        # Only a raster image is accepted: the file is served inline as the
+        # team logo, and an svg carries scripts
+        try:
+            image = Image.open(file_obj)
+            width, height = image.size
+            if width * height > self.MAX_LOGO_PIXELS:
+                raise ValueError("too many pixels")
+            image.verify()
+        except Exception:
+            return Response(
+                {"detail": "The logo must be an image of a reasonable size."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if image.format not in self.LOGO_FORMATS:
+            return Response(
+                {"detail": "The logo must be a png, jpeg, gif or webp image."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        file_obj.seek(0)
 
-        # destination = settings.LOGO_PATH
-        destination = os.path.join(settings.LOGO_PATH)
-
-        with open(destination, "wb+") as file:
+        with open(settings.LOGO_PATH, "wb+") as file:
             for chunk in file_obj.chunks():
                 file.write(chunk)
 
-        config.TEAM_LOGO = destination
+        config.TEAM_LOGO = settings.LOGO_PATH
 
         return Response(status=204)
 
@@ -342,8 +375,12 @@ class WhoisLookupView(APIView):
         ip_or_domain = serializer.validated_data["ip_or_domain"]
         scope = serializer.validated_data.get("scope", None)
 
-        if request.user.is_superuser or request.user.has_perm("ngen.can_do_whois_full"):
-            task = whois_lookup.delay(ip_or_domain, scope=scope)
+        if not (
+            request.user.is_superuser or request.user.has_perm("ngen.can_do_whois_full")
+        ):
+            raise PermissionDenied()
+
+        task = whois_lookup.delay(ip_or_domain, scope=scope)
 
         return Response(
             {

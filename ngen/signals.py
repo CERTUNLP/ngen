@@ -52,10 +52,17 @@ def config_updated_handler(sender, key, old_value, new_value, **kwargs):
         and new_value
         and new_value != settings.CONSTANCE_CONFIG["TEAM_LOGO"][0]
     ):
-        new_file = os.path.join(settings.MEDIA_ROOT, new_value)
+        # The value is a setting anybody with change_constance writes: only a
+        # file inside the logo directory is taken, anything else is ignored
+        logo_dir = os.path.realpath(os.path.dirname(settings.LOGO_PATH))
+        new_file = os.path.realpath(os.path.join(settings.MEDIA_ROOT, new_value))
+        if os.path.commonpath([logo_dir, new_file]) != logo_dir:
+            logger.warning("TEAM_LOGO outside of the logo directory ignored: %r", new_value)
+            config.TEAM_LOGO = settings.CONSTANCE_CONFIG["TEAM_LOGO"][0]
+            return
 
-        if os.path.exists(new_file):
-            if new_file != settings.LOGO_PATH:
+        if os.path.isfile(new_file):
+            if new_file != os.path.realpath(settings.LOGO_PATH):
                 shutil.copy(new_file, settings.LOGO_PATH)
                 os.remove(new_file)
 

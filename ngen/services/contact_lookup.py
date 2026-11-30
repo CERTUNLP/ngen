@@ -1,10 +1,11 @@
+import ipaddress
 import whois
 import whoisit
 import socket
 import requests
 import logging
 
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 from publicsuffix2 import get_sld
 
 from ngen.models.common.parsing import StringIdentifier, StringType
@@ -101,6 +102,80 @@ class ContactLookupService:
             logger.error(f"Error in RDAP lookup: {e}")
             return {"error": str(e)}
 
+    # A security.txt is fetched from a host that the user named: the request
+    # leaves from inside the deployment, so it must not reach anything that
+    # only the deployment can reach. The name is resolved here and again by
+    # requests, so a name that changes its answer between the two (dns
+    # rebinding) is not covered: the lookup is only for users trusted with
+    # can_do_whois_full
+    SECURITYTXT_TIMEOUT = 10
+    SECURITYTXT_MAX_BYTES = 64 * 1024
+    SECURITYTXT_PORTS = (80, 443)
+    SECURITYTXT_REDIRECTS = (301, 302, 307, 308)
+
+    @staticmethod
+    def is_public_host(hostname):
+        """
+        Whether every address the name resolves to is a public one.
+        """
+        try:
+            infos = socket.getaddrinfo(hostname, None)
+        except (socket.gaierror, UnicodeError, ValueError):
+            return False
+        if not infos:
+            return False
+        for info in infos:
+            try:
+                address = ipaddress.ip_address(info[4][0])
+            except ValueError:
+                return False
+            if not address.is_global:
+                return False
+        return True
+
+    @staticmethod
+    def validate_securitytxt_url(parsed_url):
+        """
+        The url of a security.txt lookup: http(s), a public host and a web port.
+        """
+        parsed = urlparse(parsed_url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return False
+        try:
+            port = parsed.port
+        except ValueError:
+            return False
+        if port is not None and port not in ContactLookupService.SECURITYTXT_PORTS:
+            return False
+        return ContactLookupService.is_public_host(parsed.hostname)
+
+    @staticmethod
+    def fetch_securitytxt(url):
+        """
+        The text behind ``url``, or None when there is none. A redirect is
+        followed one hop, to a target that passes the same checks: requests
+        would otherwise follow it anywhere, checked or not.
+        """
+        for _ in range(2):
+            if not ContactLookupService.validate_securitytxt_url(url):
+                return None
+            with requests.get(
+                url,
+                timeout=ContactLookupService.SECURITYTXT_TIMEOUT,
+                allow_redirects=False,
+                stream=True,
+            ) as response:
+                if response.status_code in ContactLookupService.SECURITYTXT_REDIRECTS:
+                    url = urljoin(url, response.headers.get("Location", ""))
+                    continue
+                if response.status_code != 200:
+                    return None
+                body = response.raw.read(
+                    ContactLookupService.SECURITYTXT_MAX_BYTES, decode_content=True
+                )
+                return body.decode(response.encoding or "utf-8", errors="replace")
+        return None
+
     @staticmethod
     def securitytxt_lookup(domain, str_type=None, url=None):
         """
@@ -122,25 +197,23 @@ class ContactLookupService:
             else:
                 parsed_url = f"https://{domain}/.well-known/security.txt"
 
-            response = requests.get(parsed_url)
-
-            if response.status_code == 200:
-                abuse_emails = [
-                    l.split(":")[-1].strip()
-                    for l in response.text.lower().split("\n")
-                    if l.startswith("contact: mailto:")
-                ]
-                abuse_emails = [
-                    ContactLookupService.clean_email(e) for e in abuse_emails if e
-                ]
-                return {
-                    "url": parsed_url,
-                    "raw": response.text,
-                    "abuse_emails": abuse_emails,
-                }
-
-            else:
+            text = ContactLookupService.fetch_securitytxt(parsed_url)
+            if text is None:
                 return {"error": "No security.txt found."}
+
+            abuse_emails = [
+                l.split(":")[-1].strip()
+                for l in text.lower().split("\n")
+                if l.startswith("contact: mailto:")
+            ]
+            abuse_emails = [
+                ContactLookupService.clean_email(e) for e in abuse_emails if e
+            ]
+            return {
+                "url": parsed_url,
+                "raw": text,
+                "abuse_emails": abuse_emails,
+            }
 
         except Exception as e:
             logger.error(f"Error in security txt lookup: {e}")

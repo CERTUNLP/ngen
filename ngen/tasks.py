@@ -371,6 +371,19 @@ def enrich_artifact(artifact_id):
                     jobs.remove(job)
 
 
+def attachment_path(name):
+    """
+    The file of an attachment, which has to live under MEDIA_ROOT: the name is
+    stored with the message, and a message is data that reached the database
+    through the api or an inbound mail.
+    """
+    root = path.realpath(settings.MEDIA_ROOT)
+    candidate = path.realpath(path.join(root, str(name)))
+    if path.commonpath([root, candidate]) != root:
+        raise ValueError("attachment outside of the media root")
+    return candidate
+
+
 @shared_task(bind=True)
 def whois_lookup(self, ip_or_domain, scope=None):
     """
@@ -695,7 +708,7 @@ def async_send_email(self, email_message_id: int):
         email.extra_headers = headers
 
         for attachment in email_message.attachments:
-            with open(path.join(settings.MEDIA_ROOT, attachment["file"]), "rb") as file:
+            with open(attachment_path(attachment["file"]), "rb") as file:
                 email.attach(attachment["name"], file.read())
 
         message_bytes = email.message().as_bytes()
