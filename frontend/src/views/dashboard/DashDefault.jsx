@@ -22,6 +22,15 @@ const DashDefault = ({ routeParams }) => {
     return <React.Fragment></React.Fragment>;
   }
 
+  // Whoever may list events or cases only as a network admin reaches them
+  // through the network admin views
+  const networkAdminPath = (resource) =>
+    !currentUserHasPermissions([`view_${resource}`]) && currentUserHasPermissions([`view_${resource}_network_admin`])
+      ? "/networkadmin"
+      : "";
+  const eventsBasePath = networkAdminPath("event");
+  const casesBasePath = networkAdminPath("case");
+
   const [dashboardFeed, setDashboardFeed] = useState([]);
   const [dashboardEvent, setDashboardEvent] = useState([]);
   const [dashboardCases, setDashboardCases] = useState([]);
@@ -256,10 +265,16 @@ const DashDefault = ({ routeParams }) => {
             </Card>
           </Col>
           <Col>
-            <DashboardEvent list={dashboardEvent} feedNames={feedNames} taxonomyNames={taxonomyNames} loading={loadingEvents} />
+            <DashboardEvent
+              list={dashboardEvent}
+              feedNames={feedNames}
+              taxonomyNames={taxonomyNames}
+              loading={loadingEvents}
+              basePath={eventsBasePath}
+            />
           </Col>
           <Col>
-            <DashboardCases list={dashboardCases} loading={loadingCases} />
+            <DashboardCases list={dashboardCases} loading={loadingCases} basePath={casesBasePath} />
           </Col>
         </PermissionCheck>
       </Row>

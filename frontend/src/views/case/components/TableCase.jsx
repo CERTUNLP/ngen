@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Alert, Button, Form, Modal, Row, Spinner, Table } from "react-bootstrap";
 import CrudButton from "components/Button/CrudButton";
+import PermissionCheck from "components/Auth/PermissionCheck";
 import { deleteCase, patchCaseState } from "api/services/cases";
 import ModalConfirm from "components/Modal/ModalConfirm";
 import Ordering from "components/Ordering/Ordering";
@@ -417,17 +418,19 @@ const TableCase = ({
                       <CrudButton type="delete" onClick={() => Delete(caseItem.url)} permissions="delete_case" />
                     ))}
                   {!disableCloseCase && (
-                    <Button
-                      type="button"
-                      className="btn-icon btn-rounded"
-                      variant="outline-success"
-                      title={t("ngen.case.close")}
-                      aria-label={t("ngen.case.close")}
-                      disabled={closingCase || solvedCases.has(caseItem.url)}
-                      onClick={() => handleCloseCaseClick(caseItem)}
-                    >
-                      <i className="fas fa-lock" />
-                    </Button>
+                    <PermissionCheck permissions={basePath ? "change_case_network_admin" : "change_case"}>
+                      <Button
+                        type="button"
+                        className="btn-icon btn-rounded"
+                        variant="outline-success"
+                        title={t("ngen.case.close")}
+                        aria-label={t("ngen.case.close")}
+                        disabled={closingCase || solvedCases.has(caseItem.url)}
+                        onClick={() => handleCloseCaseClick(caseItem)}
+                      >
+                        <i className="fas fa-lock" />
+                      </Button>
+                    </PermissionCheck>
                   )}
                 </td>
               </tr>

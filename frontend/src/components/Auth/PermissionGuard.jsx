@@ -7,15 +7,16 @@ const PermissionGuard = ({ permissions = [], children }) => {
   const { isLoggedIn, user } = account;
   const userPermissions = user?.permissions || [];
   const isSuperAdmin = user?.is_superuser || false;
-  const isStaff = user?.is_staff || false;
 
   if (!isLoggedIn) {
     return <Navigate to="/login" />;
   }
 
+  // Like the menu and the buttons: only a superuser passes without the
+  // permissions; the api refuses a staff user without them anyway
   const hasPermission = permissions.every((perm) => userPermissions.includes(perm));
 
-  if (!isSuperAdmin && !isStaff && !hasPermission) {
+  if (!isSuperAdmin && !hasPermission) {
     return <Navigate to="/unauthorized" />;
   }
 
