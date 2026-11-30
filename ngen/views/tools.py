@@ -27,13 +27,21 @@ from ngen.tasks import whois_lookup, export_events_for_email_task, internal_addr
 
 
 class DisabledView(APIView):
-    """View for disabled endpoints"""
+    """
+    What answers at the endpoints of a feature that is off on this
+    installation (the search, without Elasticsearch): not found, with the
+    reason, to whoever is logged in.
+    """
 
-    permission_classes = [CustomModelPermissions]
+    permission_classes = [permissions.IsAuthenticated]
 
-    def dispatch(self, request, *args, **kwargs):
-        response = super().dispatch(request, *args, **kwargs)
-        return response
+    def get(self, request, *args, **kwargs):
+        return Response(
+            {"detail": "This feature is disabled on this installation."},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+
+    post = put = patch = delete = get
 
 
 class HealthView(APIView):
@@ -69,7 +77,13 @@ class AuditFilter(django_filters.FilterSet):
 
     class Meta:
         model = LogEntry
-        fields = ["object_id", "action", "actor__username", "timestamp_after", "timestamp_before"]
+        fields = [
+            "object_id",
+            "action",
+            "actor__username",
+            "timestamp_after",
+            "timestamp_before",
+        ]
 
     THROUGH_MODELS = {
         "event": {
@@ -97,9 +111,7 @@ class AuditFilter(django_filters.FilterSet):
                 ct = ContentType.objects.get(model=through_model)
                 th_cls = ct.model_class()
                 if rel_type == "fk":
-                    sub = th_cls.objects.filter(
-                        **{field: object_id}
-                    ).values("pk")
+                    sub = th_cls.objects.filter(**{field: object_id}).values("pk")
                 else:  # gfk
                     sub = th_cls.objects.filter(
                         content_type=parent_ct,
