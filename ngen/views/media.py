@@ -1,0 +1,81 @@
+from urllib.parse import quote
+
+from django.conf import settings
+from django.http import FileResponse, Http404, HttpResponse
+from django.utils.http import content_disposition_header
+from rest_framework import status
+from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from ngen.media import SIGNATURE_PARAM, MediaFile, SignatureExpired
+
+
+class MediaView(APIView):
+    """
+    Serves a file under MEDIA_ROOT to whoever may read it: anyone for the
+    public files, the holder of a signed link, or a user whose credentials
+    give access to the object the file belongs to. See ngen.media.
+    """
+
+    permission_classes = [AllowAny]
+    throttle_scope = "media"
+    schema = None  # not part of the api of the objects
+
+    def get(self, request, path):
+        media_file = MediaFile(path)
+        absolute = media_file.path
+        if absolute is None:
+            raise Http404
+        if media_file.is_public:
+            # Inline only what the browser can only display: anything else
+            # uploaded there must not run with the origin of the api
+            return FileResponse(
+                open(absolute, "rb"),
+                content_type=media_file.content_type,
+                as_attachment=not media_file.is_image,
+                filename=media_file.download_name,
+            )
+        try:
+            signed = media_file.is_signature_valid(
+                request.query_params.get(SIGNATURE_PARAM)
+            )
+        except SignatureExpired:
+            # Tells the client the link was right and a fresh one is needed
+            return Response(
+                {"detail": "The link has expired, reload the page to get a new one."},
+                status=status.HTTP_410_GONE,
+            )
+        if signed:
+            return self.download(absolute, media_file)
+        # Not found, not forbidden: whether the file exists is not for
+        # whoever may not read it
+        if not request.user.is_authenticated:
+            raise Http404
+        if not media_file.may_be_read_by(request.user):
+            raise Http404
+        return self.download(absolute, media_file)
+
+    @staticmethod
+    def download(absolute, media_file):
+        # Always as a download: an HTML evidence file must not run in the
+        # browser with the origin of the api
+        if settings.MEDIA_X_ACCEL_REDIRECT:
+            response = HttpResponse(content_type=media_file.content_type)
+            response["X-Accel-Redirect"] = (
+                f"{settings.MEDIA_X_ACCEL_LOCATION}{quote(media_file.name)}"
+            )
+            response["Content-Disposition"] = content_disposition_header(
+                as_attachment=True, filename=media_file.download_name
+            )
+        else:
+            response = FileResponse(
+                open(absolute, "rb"),
+                content_type=media_file.content_type,
+                as_attachment=True,
+                filename=media_file.download_name,
+            )
+        # The link that reaches here may sit in a log: what it serves must
+        # not be kept by a shared cache
+        response["Cache-Control"] = "private, no-store"
+        return response

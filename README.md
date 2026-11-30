@@ -101,5 +101,8 @@ Important environment variables:
 - VITE_APP_API_PORT: The port of the API Django site. Keep empty to use the same port as the frontend.
 - VITE_APP_API_PATH: The path of the API Django site. Default is `/api`.
 
+- NGEN_MEDIA_URL_MAX_AGE: Seconds a download link of an evidence file stays valid. Default is 3600 (one hour).
+- NGEN_MEDIA_X_ACCEL_REDIRECT: Let nginx send the evidence and email attachment files (X-Accel-Redirect) after the API has checked the request, instead of streaming them through Django. Needs the nginx configuration of the frontend image of the same release. Default is False.
+
 - EMAIL_HOST: The host to use for sending email.
 - EMAIL_PORT: The port to use for the SMTP server. 

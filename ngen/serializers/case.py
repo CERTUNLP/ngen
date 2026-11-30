@@ -4,7 +4,7 @@ from django.utils.translation import gettext
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
 
-from ngen import models
+from ngen import media, models
 from ngen.serializers.common.fields import (
     GenericRelationField,
     NewTagListSerializerField,
@@ -454,6 +454,13 @@ class EvidenceSerializer(AuditSerializerMixin):
     class Meta:
         model = models.Evidence
         exclude = ["content_type", "object_id"]
+
+    def to_representation(self, instance):
+        # The file is reachable only with a signature (see ngen.media): the
+        # frontend opens it as a plain link, without its credentials
+        data = super().to_representation(instance)
+        data["file"] = media.signed_url(instance.file, self.context.get("request"))
+        return data
 
     def get_related(self, obj):
         return GenericRelationField(read_only=True).generic_detail_link(

@@ -177,6 +177,9 @@ REST_FRAMEWORK = {
         "register": os.environ.get("NGEN_THROTTLE_REGISTER", "5/hour"),
         "sso": os.environ.get("NGEN_THROTTLE_SSO", "30/min"),
         "export": os.environ.get("NGEN_THROTTLE_EXPORT", "5/hour"),
+        # Files: a signed link needs no credentials, and a download costs a
+        # worker while it lasts
+        "media": os.environ.get("NGEN_THROTTLE_MEDIA", "60/min"),
     },
 }
 
@@ -241,6 +244,17 @@ STATIC_URL = "/api/static/"
 
 MEDIA_ROOT = os.path.join(BASE_DIR, "mediafiles")
 MEDIA_URL = "/api/media/"
+# The links to the media files the api hands out are signed and expire after
+# this many seconds (see ngen.media). Short, since whoever holds the link
+# holds the file; the frontend asks for the links when it shows the object
+MEDIA_URL_MAX_AGE = int(os.environ.get("NGEN_MEDIA_URL_MAX_AGE", 60 * 60))
+# With a reverse proxy that supports it, the file itself is sent by the proxy
+# (nginx X-Accel-Redirect from an internal location that aliases MEDIA_ROOT)
+# instead of being streamed through the application
+MEDIA_X_ACCEL_REDIRECT = (
+    os.environ.get("NGEN_MEDIA_X_ACCEL_REDIRECT", "false").lower() in VALUES_TRUE
+)
+MEDIA_X_ACCEL_LOCATION = "/protected-media/"
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/3.2/ref/settings/#default-auto-field

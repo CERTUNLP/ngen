@@ -15,8 +15,8 @@ Including another URLconf
 """
 
 import comment.api.views as comment_views
-from django.conf.urls.static import static
 from django.contrib import admin
+import re
 from django.urls import include, path, re_path
 from drf_spectacular.views import (
     SpectacularAPIView,
@@ -292,5 +292,12 @@ if not settings.ELASTIC_ENABLED:
         re_path(r"^api/search", views.DisabledView.as_view(), name="disabled_view")
     ]
 
-if settings.DEBUG:
-    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+# The files under MEDIA_ROOT (evidence, email attachments) are served only
+# to whoever may read them, in every environment: see ngen.media
+urlpatterns += [
+    re_path(
+        rf"^{re.escape(settings.MEDIA_URL.lstrip('/'))}(?P<path>.+)$",
+        views.MediaView.as_view(),
+        name="media",
+    )
+]

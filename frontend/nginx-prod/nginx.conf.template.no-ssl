@@ -59,9 +59,13 @@ http {
             alias /app/staticfiles/;
         }
 
-        # Serve media files from API
-        location /api/media/ {
+        # Media files (evidence, email attachments, the team logo) are served
+        # by the api to whoever may read them, through this internal location
+        # when NGEN_MEDIA_X_ACCEL_REDIRECT is on
+        location /protected-media/ {
+            internal;
             alias /app/mediafiles/;
+            add_header X-Content-Type-Options nosniff always;
         }
     }
 }
