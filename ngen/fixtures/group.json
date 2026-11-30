@@ -6,6 +6,16 @@
     "name": "Administrator",
     "permissions": [
       [
+        "can_do_whois",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "can_do_whois_full",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
         "add_logentry",
         "admin",
         "logentry"
@@ -1309,6 +1319,16 @@
   "fields": {
     "name": "Analist",
     "permissions": [
+      [
+        "can_do_whois",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "can_do_whois_full",
+        "ngen",
+        "custompermissionsupport"
+      ],
       [
         "view_eventanalysis",
         "ngen",

@@ -12,7 +12,6 @@ from unittest.mock import MagicMock, patch
 
 from constance.signals import config_updated
 from django.contrib.auth.models import Permission
-from django.contrib.contenttypes.models import ContentType
 from django.conf import settings
 from django.test import TestCase, override_settings
 from PIL import Image
@@ -20,7 +19,6 @@ from rest_framework.test import APIClient, APITestCase
 
 from ngen import tasks
 from ngen.models import EmailMessage, User
-from ngen.models.common.permission import CustomPermissionSupport
 from ngen.services.contact_lookup import ContactLookupService
 from ngen.templatetags.ngen_tags import encode_static, render_report_content
 
@@ -229,15 +227,8 @@ class TestTeamLogo(APITestCase):
 class TestContactLookup(APITestCase):
     fixtures = FIXTURES
 
-    def permission(self, codename):
-        content_type = ContentType.objects.get_for_model(CustomPermissionSupport)
-        return Permission.objects.get_or_create(
-            codename=codename, content_type=content_type, defaults={"name": codename}
-        )[0]
-
     def test_without_the_full_permission_the_lookup_is_refused(self):
-        user = user_with("whois")
-        user.user_permissions.add(self.permission("can_do_whois"))
+        user = user_with("whois", "can_do_whois")
         with patch("ngen.views.tools.whois_lookup.delay") as delay:
             response = client_for(user).post(
                 "/api/lookup/", {"ip_or_domain": "example.com"}, format="json"
@@ -246,10 +237,7 @@ class TestContactLookup(APITestCase):
         delay.assert_not_called()
 
     def test_with_the_full_permission_the_lookup_is_queued(self):
-        user = user_with("whois")
-        user.user_permissions.add(
-            self.permission("can_do_whois"), self.permission("can_do_whois_full")
-        )
+        user = user_with("whois", "can_do_whois", "can_do_whois_full")
         with patch("ngen.views.tools.whois_lookup.delay") as delay:
             delay.return_value.id = "task-1"
             response = client_for(user).post(
