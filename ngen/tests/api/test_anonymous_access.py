@@ -1,0 +1,162 @@
+"""
+What a caller without credentials, or without the right permission, cannot
+reach: the api fails closed, and the comments module is gone.
+"""
+
+from types import SimpleNamespace
+
+from django.contrib.auth.models import AnonymousUser, Permission
+from django.test import RequestFactory, TestCase
+from rest_framework.test import APIClient, APITestCase
+
+from ngen.models import Case, Event, User
+from ngen.permissions import (
+    ActionPermission,
+    CustomApiViewPermission,
+    CustomMethodApiViewPermission,
+)
+
+FIXTURES = ["tests/priority.json", "tests/user.json"]
+
+
+def user_with(username, *codenames):
+    user = User.objects.create_user(
+        username=username, email=f"{username}@ngen.test", password="Secret1!x"
+    )
+    for codename in codenames:
+        user.user_permissions.add(Permission.objects.get(codename=codename))
+    return user
+
+
+def client_for(user):
+    client = APIClient()
+    client.force_authenticate(user)
+    return client
+
+
+class TestAnonymousAccess(APITestCase):
+    fixtures = FIXTURES
+
+    def test_the_analysis_results_need_a_login(self):
+        self.assertEqual(self.client.get("/api/eventanalysis/").status_code, 401)
+
+    def test_the_string_identifier_needs_a_login(self):
+        self.assertEqual(self.client.get("/api/stringidentifier/").status_code, 401)
+        response = self.client.post(
+            "/api/stringidentifier/", {"input_string": "1.1.1.1"}
+        )
+        self.assertEqual(response.status_code, 401)
+
+    def test_the_search_needs_a_login(self):
+        self.assertEqual(self.client.get("/api/search/case/").status_code, 401)
+
+    def test_the_comments_api_is_gone(self):
+        self.assertEqual(self.client.get("/api/comment/").status_code, 404)
+        response = self.client.get(
+            "/api/comment/?app_name=ngen&model_name=case&model_id=1"
+        )
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(self.client.get("/api/comment/1/").status_code, 404)
+        self.assertEqual(self.client.post("/api/comment/create/").status_code, 404)
+
+    def test_what_is_public_stays_public(self):
+        self.assertEqual(self.client.get("/api/health/").status_code, 200)
+        self.assertEqual(self.client.get("/api/ngenconfig/").status_code, 200)
+
+
+class TestPermissionClassesFailClosed(TestCase):
+    fixtures = FIXTURES
+
+    def setUp(self):
+        self.factory = RequestFactory()
+        self.user = user_with("plain")
+
+    def request(self, method="GET", user=None):
+        request = getattr(self.factory, method.lower())("/")
+        request.user = user if user is not None else self.user
+        return request
+
+    def test_a_view_without_required_permissions_refuses_everyone(self):
+        view = SimpleNamespace()
+        self.assertFalse(CustomApiViewPermission().has_permission(self.request(), view))
+        self.assertFalse(
+            CustomMethodApiViewPermission().has_permission(self.request(), view)
+        )
+
+    def test_a_method_that_is_not_listed_is_refused(self):
+        view = SimpleNamespace(required_permissions={"GET": []})
+        permission = CustomMethodApiViewPermission()
+        self.assertTrue(permission.has_permission(self.request(), view))
+        self.assertFalse(permission.has_permission(self.request("POST"), view))
+        self.assertTrue(permission.has_permission(self.request("OPTIONS"), view))
+
+    def test_an_anonymous_user_is_refused_by_every_class(self):
+        view = SimpleNamespace(
+            required_permissions=[], action_permissions={}, action="list"
+        )
+        request = self.request(user=AnonymousUser())
+        self.assertFalse(CustomApiViewPermission().has_permission(request, view))
+        view.required_permissions = {"GET": []}
+        self.assertFalse(CustomMethodApiViewPermission().has_permission(request, view))
+        self.assertFalse(ActionPermission().has_permission(request, view))
+
+    def test_an_action_without_an_entry_is_refused(self):
+        view = SimpleNamespace(action_permissions={"other": "ngen.view_event"})
+        view.action = "unmapped"
+        self.assertFalse(ActionPermission().has_permission(self.request(), view))
+        view.action = "other"
+        self.assertFalse(ActionPermission().has_permission(self.request(), view))
+        self.user.user_permissions.add(Permission.objects.get(codename="view_event"))
+        request = self.request(user=User.objects.get(pk=self.user.pk))
+        self.assertTrue(ActionPermission().has_permission(request, view))
+
+    def test_the_listed_permissions_still_open_the_view(self):
+        view = SimpleNamespace(required_permissions=["ngen.view_event"])
+        self.assertFalse(CustomApiViewPermission().has_permission(self.request(), view))
+        self.user.user_permissions.add(Permission.objects.get(codename="view_event"))
+        request = self.request(user=User.objects.get(pk=self.user.pk))
+        self.assertTrue(CustomApiViewPermission().has_permission(request, view))
+
+
+class TestEndpointPermissions(APITestCase):
+    fixtures = FIXTURES
+
+    def setUp(self):
+        self.user = user_with("plain")
+
+    def grant(self, *codenames):
+        for codename in codenames:
+            self.user.user_permissions.add(Permission.objects.get(codename=codename))
+        return client_for(User.objects.get(pk=self.user.pk))
+
+    def test_the_string_identifier_asks_for_its_permissions(self):
+        client = client_for(self.user)
+        self.assertEqual(client.get("/api/stringidentifier/").status_code, 403)
+        response = client.post("/api/stringidentifier/", {"input_string": "1.1.1.1"})
+        self.assertEqual(response.status_code, 403)
+
+        client = self.grant("view_stringidentifier", "use_stringidentifier")
+        self.assertEqual(client.get("/api/stringidentifier/").status_code, 200)
+        response = client.post("/api/stringidentifier/", {"input_string": "1.1.1.1"})
+        self.assertEqual(response.status_code, 201)
+
+    def test_the_analysis_results_ask_for_their_permission(self):
+        self.assertEqual(
+            client_for(self.user).get("/api/eventanalysis/").status_code, 403
+        )
+        client = self.grant("view_eventanalysis")
+        self.assertEqual(client.get("/api/eventanalysis/").status_code, 200)
+
+    def test_a_user_without_permissions_reaches_nothing_of_the_models(self):
+        client = client_for(self.user)
+        for url in ("/api/event/", "/api/case/", "/api/user/", "/api/analyzer/"):
+            self.assertEqual(client.get(url).status_code, 403, url)
+
+
+class TestCommentsAreGone(TestCase):
+    def test_the_models_have_no_comments(self):
+        for model in (Case, Event):
+            self.assertFalse(hasattr(model, "comments"), model)
+            self.assertNotIn(
+                "comments", [field.name for field in model._meta.get_fields()]
+            )

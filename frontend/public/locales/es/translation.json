@@ -133,7 +133,6 @@
   "ngen.cidr": "CIDR",
   "ngen.color": "Color",
   "ngen.color.validate": "Introducir un color",
-  "ngen.comments": "Comentarios",
   "ngen.connection.connected": "Conectado al servidor",
   "ngen.connection.disconnected": "Sin conexión con el servidor",
   "ngen.contact.create": "Crear contacto",

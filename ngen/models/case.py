@@ -7,10 +7,8 @@ from datetime import timedelta, datetime
 from email.utils import make_msgid
 from pathlib import Path
 
-from comment.models import Comment
 from constance import config
 from django.contrib.contenttypes.fields import GenericForeignKey
-from django.contrib.contenttypes.fields import GenericRelation
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.core.mail import DNS_NAME
@@ -114,7 +112,6 @@ class Case(
         choices=LIFECYCLE, default=LIFECYCLE.manual, max_length=20
     )
     notification_count = models.PositiveSmallIntegerField(default=0)
-    comments = GenericRelation(Comment)
     tags = TaggableManager(through="ngen.TaggedObject", blank=True)
 
     _temp_events = []
@@ -303,8 +300,6 @@ class Case(
             self.evidence.add(evidence)
         for event in child.events.all():
             self.events.add(event)
-        for comment in child.comments.all():
-            self.comments.add(comment)
         for artifact_relation in child.artifact_relation.all():
             self.artifact_relation.add(artifact_relation)
 
@@ -625,7 +620,6 @@ class Event(
         related_name="events",
     )
     node_order_by = ["id"]
-    comments = GenericRelation(Comment)
     tags = TaggableManager(through="ngen.TaggedObject", blank=True)
     avoid_auto_merge = models.BooleanField(
         default=False,
@@ -837,8 +831,6 @@ class Event(
                 todo.delete()
         for evidence in child.evidence.all():
             self.evidence.add(evidence)
-        for comment in child.comments.all():
-            self.comments.add(comment)
         for artifact_relation in child.artifact_relation.all():
             ngen.models.ArtifactRelation.objects.get_or_create(
                 artifact=artifact_relation.artifact,

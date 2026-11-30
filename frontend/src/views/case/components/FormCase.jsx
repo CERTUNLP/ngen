@@ -35,7 +35,6 @@ const FormCase = (props) => {
   const [assigned, setAssigned] = useState(props.caseItem.assigned);
   const [state, setState] = useState(props.caseItem.state);
   const [events, setEvents] = props.caseItem.events === undefined ? useState([]) : useState(props.caseItem.events);
-  const [comments, setComments] = useState([]);
   const [evidences, setEvidences] = useState([]);
   const [tags, setTags] = useState(props.caseItem.tags === undefined ? [] : props.caseItem.tags);
 
@@ -54,9 +53,6 @@ const FormCase = (props) => {
 
   //desactivar button al hacer post
   // const [ifClick, setIfClick] = useState(false);
-
-  //commet
-  const [comm, setComm] = useState();
 
   const [selectPriority, setSelectPriority] = useState("");
   const [selectTlp, setSelectTlp] = useState("");
@@ -385,12 +381,6 @@ const FormCase = (props) => {
     events.forEach((selectedEvent) => {
       form.append("events", selectedEvent);
     });
-    if (comm !== null) {
-      let array = comments;
-      array.push(comm);
-      setComments((e) => [...e, comm]);
-      form.append("comments", comm);
-    }
     if (tags.length > 0) {
       tags.forEach((tag) => {
         form.append("tags", tagName(tag));
@@ -442,12 +432,6 @@ const FormCase = (props) => {
       for (let index = 0; index < evidences.length; index++) {
         form.append("evidence", evidences[index]);
       }
-    }
-    if (comm !== null) {
-      let array = comments;
-      array.push(comm);
-      setComments((e) => [...e, comm]);
-      form.append("comments", array);
     }
     if (tags.length > 0) {
       tags.forEach((tag) => {
@@ -604,7 +588,7 @@ const FormCase = (props) => {
         <Card.Body>
           <Row>
             <Col lg={3} sm={12}>
-              <Form.Group controlId="Form.Case.Comments">
+              <Form.Group controlId="Form.Case.Name">
                 <Form.Label>{t("ngen.case_name")} </Form.Label>
                 <Form.Control
                   type="text"
@@ -691,21 +675,6 @@ const FormCase = (props) => {
                 value={selectAssigned}
                 placeholder={t("ngen.status.assigned")}
               />
-            </Col>
-          </Row>
-          <Row>
-            <Col>
-              <Form.Group controlId="Form.Case.Comments">
-                <Form.Label>{t("ngen.comments")}</Form.Label>
-                <Form.Control
-                  as="textarea"
-                  name="comment"
-                  placeholder={t("ngen.comments")}
-                  maxLength="500"
-                  value={comm}
-                  onChange={(e) => setComm(e.target.value)}
-                />
-              </Form.Group>
             </Col>
           </Row>
         </Card.Body>

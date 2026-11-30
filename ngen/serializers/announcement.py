@@ -14,9 +14,3 @@ class AnnouncementSerializer(EvidenceSerializerMixin, AuditSerializerMixin):
     class Meta:
         model = models.Announcement
         fields = "__all__"
-
-
-class CommentSerializer(AuditSerializerMixin):
-    class Meta:
-        model = models.Comment
-        exclude = ["content_type", "object_id"]

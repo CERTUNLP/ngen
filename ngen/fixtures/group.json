@@ -1310,6 +1310,16 @@
     "name": "Analist",
     "permissions": [
       [
+        "view_eventanalysis",
+        "ngen",
+        "eventanalysis"
+      ],
+      [
+        "use_stringidentifier",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
         "view_logentry",
         "admin",
         "logentry"
@@ -2338,6 +2348,16 @@
   "fields": {
     "name": "Incident Responder",
     "permissions": [
+      [
+        "view_stringidentifier",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "use_stringidentifier",
+        "ngen",
+        "custompermissionsupport"
+      ],
       [
         "view_group",
         "auth",

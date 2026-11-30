@@ -27,6 +27,7 @@ import { COMPONENT_URL } from "config/constant";
 import LetterFormat from "components/LetterFormat";
 import AuditModal from "views/audits/components/AuditModal";
 import DateShowField from "components/Field/DateShowField";
+import { currentUserHasPermissions } from "utils/permissions";
 
 const ReadEvent = ({ routeParams }) => {
   const basePath = routeParams.basePath || "";
@@ -151,7 +152,7 @@ const ReadEvent = ({ routeParams }) => {
 
   useEffect(() => {
     const fetchAllRetests = async () => {
-      if (eventItem) {
+      if (eventItem && currentUserHasPermissions(["view_eventanalysis"])) {
         try {
           const response = await getRetests(eventItem.url, isFirstLoad);
           setRetests(response || []);
@@ -558,13 +559,6 @@ const ReadEvent = ({ routeParams }) => {
         <Card.Body>
           <Table responsive>
             <tbody>
-              <tr>
-                <td>{t("ngen.comments")}</td>
-                <td>
-                  <Form.Control plaintext readOnly defaultValue="" />
-                </td>
-              </tr>
-
               <tr>
                 <td>{t("ngen.date.created")}</td>
                 <td>

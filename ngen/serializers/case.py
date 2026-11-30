@@ -1,4 +1,3 @@
-from comment.models import Comment
 from constance import config
 from django.utils.translation import gettext
 from rest_framework import serializers
@@ -71,7 +70,6 @@ class EventSerializer(
     #     read_only=True,
     #     view_name='network-detail'
     # )
-    comments = serializers.SerializerMethodField()
 
     class Meta:
         model = models.Event
@@ -87,7 +85,6 @@ class EventSerializer(
             "children",
             "todos",
             "reporter",
-            "comments",
             "created",
             "modified",
             "cidr",
@@ -107,12 +104,6 @@ class EventSerializer(
             "solved_marks",
             "tags",
             "avoid_auto_merge",
-        )
-
-    def get_comments(self, obj):
-        comments_qs = Comment.objects.filter_parents_by_object(obj)
-        return GenericRelationField(read_only=True).generic_detail_links(
-            comments_qs, self.context.get("request")
         )
 
     @staticmethod
@@ -188,7 +179,7 @@ class NetworkAdminEventSerializer(EventSerializer):
         fields = [
             f
             for f in EventSerializer.Meta.fields
-            if f not in ["history", "reporter", "comments", "todos", "tasks"]
+            if f not in ["history", "reporter", "todos", "tasks"]
         ]
         extra_kwargs = {
             "url": {"view_name": "networkadminevent-detail"},
@@ -249,7 +240,6 @@ class CaseSerializer(
     )
     evidence = serializers.SerializerMethodField(read_only=True)
     evidence_events = serializers.SerializerMethodField(read_only=True)
-    comments = serializers.SerializerMethodField()
     user_creator = serializers.HyperlinkedRelatedField(
         default=serializers.CreateOnlyDefault(serializers.CurrentUserDefault()),
         queryset=models.User.objects.all(),
@@ -269,7 +259,6 @@ class CaseSerializer(
             "children",
             "evidence",
             "evidence_events",
-            "comments",
             "user_creator",
             "state",
             "created",
@@ -322,12 +311,6 @@ class CaseSerializer(
         if not config.BLOCKED_FIELDS_CASE:
             return []
         return config.BLOCKED_FIELDS_CASE.split(",")
-
-    def get_comments(self, obj):
-        comments_qs = Comment.objects.filter_parents_by_object(obj)
-        return GenericRelationField(read_only=True).generic_detail_links(
-            comments_qs, self.context.get("request")
-        )
 
     def create(self, validated_data):
         """
@@ -386,7 +369,7 @@ class NetworkAdminCaseSerializer(CaseSerializer):
         fields = [
             f
             for f in CaseSerializer.Meta.fields
-            if f not in ["history", "user_creator", "comments", "assigned"]
+            if f not in ["history", "user_creator", "assigned"]
         ]
         extra_kwargs = {
             "url": {"view_name": "networkadmincase-detail"},

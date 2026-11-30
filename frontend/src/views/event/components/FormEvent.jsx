@@ -77,7 +77,6 @@ const FormEvent = (props) => {
     assigned: null,
     attend_date: null, //imprime la hora actual +3horas
     solve_date: null,
-    comments: [], //?
     evidence: []
   };
   const [selectPriority, setSelectPriority] = useState();
