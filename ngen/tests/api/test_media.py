@@ -14,6 +14,7 @@ from rest_framework.test import APIClient, APITestCase
 
 from ngen import media
 from ngen.models import (
+    Announcement,
     Case,
     Contact,
     Evidence,
@@ -233,7 +234,51 @@ class MediaTestCase(APITestCase):
             response = self.client.get(f"{own}?{media.SIGNATURE_PARAM}={signature}x")
             self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
+    def test_a_signed_link_answers_head_too(self):
+        own = self.media_url(self.own_evidence.file.name)
+        signature = media.sign(self.own_evidence.file.name)
+        response = self.client.head(f"{own}?{media.SIGNATURE_PARAM}={signature}")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
     # Credentials
+
+    def test_a_wrong_signature_falls_back_to_the_credentials(self):
+        own = self.media_url(self.own_evidence.file.name)
+        wrong = (
+            f"{own}?{media.SIGNATURE_PARAM}={media.sign(self.own_evidence.file.name)}x"
+        )
+        response = self.client_for("analyst").get(wrong)
+        self.assertServed(response, b"<b>own</b>", "own.html")
+        response = self.client_for("outsider").get(wrong)
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_the_evidence_of_an_announcement_follows_its_network(self):
+        own_network = Network.objects.get(cidr="10.10.0.0/16")
+        other_network = Network.objects.create(cidr="192.168.0.0/16")
+        tlp = Tlp.objects.get(slug="green")
+        own = self.create_evidence(
+            Announcement.objects.create(
+                title="own", body="b", tlp=tlp, network=own_network
+            ),
+            "own-announcement",
+        )
+        other = self.create_evidence(
+            Announcement.objects.create(
+                title="other", body="b", tlp=tlp, network=other_network
+            ),
+            "other-announcement",
+        )
+        analyst = self.client_for("analyst")
+        netadmin = self.client_for("netadmin")
+        for client, evidence, expected in [
+            (analyst, own, status.HTTP_200_OK),
+            (analyst, other, status.HTTP_200_OK),
+            (netadmin, own, status.HTTP_200_OK),
+            (netadmin, other, status.HTTP_404_NOT_FOUND),
+        ]:
+            with self.subTest(evidence=evidence.file.name, expected=expected):
+                response = client.get(self.media_url(evidence.file.name))
+                self.assertEqual(response.status_code, expected)
 
     def test_a_user_who_may_view_evidence_downloads_any_evidence(self):
         client = self.client_for("analyst")

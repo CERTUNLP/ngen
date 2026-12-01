@@ -16,6 +16,10 @@ class MediaView(APIView):
     Serves a file under MEDIA_ROOT to whoever may read it: anyone for the
     public files, the holder of a signed link, or a user whose credentials
     give access to the object the file belongs to. See ngen.media.
+
+    Credentials are checked first, as for any view: a request that carries a
+    stale token is refused before its signature is looked at. The browser
+    opens a signed link without a token, so this only concerns api clients.
     """
 
     permission_classes = [AllowAny]

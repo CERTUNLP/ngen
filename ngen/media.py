@@ -137,6 +137,11 @@ class MediaFile:
             events = models.Event.objects.filter(pk=related.pk)
         elif isinstance(related, models.Case):
             events = related.events.all()
+        elif isinstance(related, models.Announcement):
+            # an announcement is addressed to a network
+            return models.Network.objects.filter(
+                pk=related.network_id, contacts__users=user
+            ).exists()
         else:
             return False
         return events.filter(network__contacts__users=user).exists()

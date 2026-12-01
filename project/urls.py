@@ -14,9 +14,10 @@ Including another URLconf
     2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
 """
 
+import re
+
 import comment.api.views as comment_views
 from django.contrib import admin
-import re
 from django.urls import include, path, re_path
 from drf_spectacular.views import (
     SpectacularAPIView,
