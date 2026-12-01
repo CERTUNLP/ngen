@@ -112,6 +112,9 @@ class ContactLookupService:
     SECURITYTXT_MAX_BYTES = 64 * 1024
     SECURITYTXT_PORTS = (80, 443)
     SECURITYTXT_REDIRECTS = (301, 302, 303, 307, 308)
+    SECURITYTXT_REFUSED = (
+        "Not looked up: only a public host on a web port (80, 443) is requested."
+    )
 
     @staticmethod
     def is_public_host(hostname):
@@ -197,6 +200,9 @@ class ContactLookupService:
             else:
                 parsed_url = f"https://{domain}/.well-known/security.txt"
 
+            if not ContactLookupService.validate_securitytxt_url(parsed_url):
+                # Refused, not missing: the analyst is told why nothing came back
+                return {"error": ContactLookupService.SECURITYTXT_REFUSED}
             text = ContactLookupService.fetch_securitytxt(parsed_url)
             if text is None:
                 return {"error": "No security.txt found."}

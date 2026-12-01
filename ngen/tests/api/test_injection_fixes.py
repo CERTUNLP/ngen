@@ -115,6 +115,54 @@ class TestReportPlaceholders(TestCase):
         self.assertEqual(encode_static("/etc/../etc/hostname"), "")
 
 
+class TestReportOfARealEvent(APITestCase):
+    """
+    The placeholders filled from a real event, the way the mail does it: the
+    address and the network are objects, the dates come from the model.
+    """
+
+    fixtures = FIXTURES + [
+        "tests/feed.json",
+        "tests/tlp.json",
+        "tests/taxonomy.json",
+        "tests/network_entity.json",
+        "tests/contact.json",
+        "tests/network.json",
+    ]
+
+    def test_the_placeholders_of_a_real_event_are_filled(self):
+        from django.utils import timezone
+
+        from ngen.models import Event, Feed, Priority, Taxonomy, Tlp
+
+        event = Event.objects.create(
+            cidr="10.0.0.1",
+            taxonomy=Taxonomy.objects.get(slug="copyright"),
+            feed=Feed.objects.get(slug="csirtamericas"),
+            tlp=Tlp.objects.get(slug="green"),
+            priority=Priority.objects.get(slug="high"),
+            reporter=User.objects.get(username="ngen"),
+            date=timezone.now(),
+            notes="<p>Seen at {{ event.address }}</p><script>alert(1)</script>",
+            avoid_auto_merge=True,
+        )
+        event.refresh_from_db()
+        rendered = render_report_content(
+            "<p>{{event.address}} {{ event.cidr }} {{event.taxonomy}} {{event.feed}}"
+            " {{event.tlp}} {{event.priority}} {{event.uuid}} {{event.created}}</p>",
+            event,
+        )
+        self.assertIn("10.0.0.1", rendered)
+        self.assertIn("10.0.0.1/32", rendered)
+        self.assertIn(str(event.taxonomy), rendered)
+        self.assertIn(str(event.feed), rendered)
+        self.assertIn(str(event.uuid), rendered)
+        self.assertNotIn("{{", rendered)
+        notes = render_report_content(event.notes, event)
+        self.assertIn("Seen at 10.0.0.1", notes)
+        self.assertNotIn("<script>", notes)
+
+
 class TestEmailAttachments(APITestCase):
     fixtures = FIXTURES
 
@@ -137,6 +185,39 @@ class TestEmailAttachments(APITestCase):
         self.assertEqual(
             EmailMessage.objects.get(pk=response.data["id"]).attachments, []
         )
+
+    def test_the_attachments_are_not_changed_through_the_api_either(self):
+        user = user_with("queuer", "view_emailmessage", "change_emailmessage")
+        message = EmailMessage.objects.create(
+            root_message_id="<m@ngen.test>",
+            message_id="<m@ngen.test>",
+            senders=[{"name": "t", "email": "t@ngen.test"}],
+            recipients=[{"name": "to", "email": "to@ngen.test"}],
+            subject="Test",
+            body="Body",
+            attachments=[{"name": "a.txt", "file": "email_attachments/m/a.txt"}],
+        )
+        for method in ("patch", "put"):
+            with self.subTest(method=method):
+                data = {"attachments": [{"name": "passwd", "file": "../../etc/passwd"}]}
+                if method == "put":
+                    data.update(
+                        root_message_id="<m@ngen.test>",
+                        message_id="<m@ngen.test>",
+                        senders=message.senders,
+                        recipients=message.recipients,
+                        subject="Test",
+                        body="Body",
+                    )
+                response = getattr(client_for(user), method)(
+                    f"/api/emailmessage/{message.pk}/", data, format="json"
+                )
+                self.assertEqual(response.status_code, 200, response.data)
+                message.refresh_from_db()
+                self.assertEqual(
+                    message.attachments,
+                    [{"name": "a.txt", "file": "email_attachments/m/a.txt"}],
+                )
 
     def test_an_attachment_is_read_from_the_media_root_only(self):
         with tempfile.TemporaryDirectory() as media_root, override_settings(
@@ -365,5 +446,5 @@ class TestContactLookup(APITestCase):
         ) as get:
             resolve.return_value = [(2, 1, 6, "", ("10.0.0.1", 0))]
             result = ContactLookupService.securitytxt_lookup("intranet.test", "DOMAIN")
-        self.assertEqual(result, {"error": "No security.txt found."})
+        self.assertEqual(result, {"error": ContactLookupService.SECURITYTXT_REFUSED})
         get.assert_not_called()
