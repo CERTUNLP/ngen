@@ -152,7 +152,8 @@ const ReadEvent = ({ routeParams }) => {
 
   useEffect(() => {
     const fetchAllRetests = async () => {
-      if (eventItem && currentUserHasPermissions(["view_eventanalysis"])) {
+      // The table that shows them is gated by view_analyzermapping as well
+      if (eventItem && currentUserHasPermissions(["view_eventanalysis", "view_analyzermapping"])) {
         try {
           const response = await getRetests(eventItem.url, isFirstLoad);
           setRetests(response || []);

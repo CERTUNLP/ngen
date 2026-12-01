@@ -153,6 +153,54 @@ class TestEndpointPermissions(APITestCase):
             self.assertEqual(client.get(url).status_code, 403, url)
 
 
+class TestEveryViewDeclaresItsPermissions(TestCase):
+    """
+    The default of the api is only "logged in": a view of ngen that forgets
+    its permission_classes would be open to every user, where before this
+    default it asked for the permissions of its model. Every view says what
+    it asks for.
+    """
+
+    def test_every_view_of_ngen_declares_its_permission_classes(self):
+        from django.urls import URLPattern, URLResolver, get_resolver
+        from rest_framework.views import APIView
+
+        def views(patterns):
+            for pattern in patterns:
+                if isinstance(pattern, URLResolver):
+                    yield from views(pattern.url_patterns)
+                elif isinstance(pattern, URLPattern):
+                    cls = getattr(pattern.callback, "cls", None)
+                    if cls is not None and issubclass(cls, APIView):
+                        yield cls
+
+        # The generic bases of DRF, whose permission_classes is the default
+        generic = (
+            "rest_framework.views",
+            "rest_framework.generics",
+            "rest_framework.viewsets",
+        )
+
+        def declares(cls):
+            # Its own declaration, or one of a base that is not generic: the
+            # token views of simplejwt and ObtainAuthToken open themselves on
+            # purpose, they are the login
+            return any(
+                "permission_classes" in vars(klass)
+                for klass in cls.__mro__
+                if klass.__module__ not in generic
+            )
+
+        silent = sorted(
+            {
+                f"{cls.__module__}.{cls.__name__}"
+                for cls in views(get_resolver().url_patterns)
+                if cls.__module__.startswith("ngen.") and not declares(cls)
+            }
+        )
+        self.assertEqual(silent, [])
+
+
 class TestCommentsAreGone(TestCase):
     def test_the_models_have_no_comments(self):
         for model in (Case, Event):
@@ -177,6 +225,8 @@ class TestCommentsAreGone(TestCase):
             cursor.execute(
                 'CREATE TABLE "comment_comment" (id serial PRIMARY KEY, content text)'
             )
+            # a table of the app that the list does not know
+            cursor.execute('CREATE TABLE "comment_extra" (id serial PRIMARY KEY)')
             cursor.execute(
                 'CREATE TABLE "comment_flag" (id serial PRIMARY KEY, '
                 'comment_id integer REFERENCES "comment_comment"(id))'
@@ -194,7 +244,7 @@ class TestCommentsAreGone(TestCase):
         migration.drop_comment_tables(apps, SimpleNamespace(connection=connection))
 
         tables = connection.introspection.table_names()
-        for table in migration.COMMENT_TABLES:
+        for table in migration.COMMENT_TABLES + ["comment_extra"]:
             self.assertNotIn(table, tables)
         with connection.cursor() as cursor:
             cursor.execute(

@@ -83,7 +83,8 @@ class CustomMethodApiViewPermission(BasePermission):
 
     Fails closed: an anonymous user is refused, and so is a method that is not
     listed in required_permissions. OPTIONS is the only exception, since it
-    carries no data and the browsable api and CORS preflights need it.
+    carries no data and the browsable api needs it (a CORS preflight never
+    gets here: the middleware answers it before any view).
 
     Example:
     class MyView(APIView):
