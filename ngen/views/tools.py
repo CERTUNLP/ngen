@@ -35,13 +35,15 @@ class DisabledView(APIView):
 
     permission_classes = [permissions.IsAuthenticated]
 
-    def get(self, request, *args, **kwargs):
+    def disabled(self, request, *args, **kwargs):
         return Response(
             {"detail": "This feature is disabled on this installation."},
             status=status.HTTP_404_NOT_FOUND,
         )
 
-    post = put = patch = delete = get
+    # Every method, the ones APIView answers on its own included: an OPTIONS
+    # describing a view that is off, or a 405 for TRACE, would say otherwise
+    get = post = put = patch = delete = head = options = trace = disabled
 
 
 class HealthView(APIView):
