@@ -17,6 +17,7 @@ from ngen.serializers import (
     RegisterSerializer,
     CustomTokenObtainPairSerializer,
     CookieTokenRefreshSerializer,
+    SessionTokenRefreshSerializer,
 )
 from ngen.permissions import (
     CustomApiViewPermission,
@@ -192,6 +193,7 @@ class CustomTokenRefreshView(TokenRefreshView):
     the same as the one the frontend uses
     """
 
+    serializer_class = SessionTokenRefreshSerializer
     throttle_scope = "token_refresh"
 
 

@@ -29,6 +29,13 @@ AUDIT_EXCLUDED_FIELDS = {
     "analyzer": ["config"],
 }
 
+# What the api hides of the entries, model by model: the ones written before
+# the exclusion above still hold the values
+AUDIT_HIDDEN_FIELDS = {
+    "analyzer": ["config"],
+    "user": ["password", "api_key"],
+}
+
 for model in apps.all_models["ngen"].values():
     if issubclass(model, AuditModelMixin):
         auditlog.register(

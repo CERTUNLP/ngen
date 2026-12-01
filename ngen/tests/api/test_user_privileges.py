@@ -4,6 +4,7 @@ credentials the application stores are written through the api, never read
 back from it or from the audit log.
 """
 
+import json
 from unittest.mock import patch
 
 from auditlog.models import LogEntry
@@ -14,6 +15,7 @@ from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from ngen.models import Analyzer, User
+from ngen.tokens import SessionRefreshToken
 from ngen.utils import mask_secrets
 
 FIXTURES = ["tests/priority.json", "tests/user.json"]
@@ -36,6 +38,18 @@ def client_for(user):
 
 def is_revoked(refresh):
     return BlacklistedToken.objects.filter(token__jti=refresh["jti"]).exists()
+
+
+def session_client(user):
+    """
+    A client authenticated with the access token of a session of the user,
+    the way a browser is: no cookie, since it only travels to the token
+    endpoints.
+    """
+    refresh = SessionRefreshToken.for_user(user)
+    client = APIClient()
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {refresh.access_token}")
+    return client, refresh
 
 
 class TestUserAdministration(APITestCase):
@@ -171,15 +185,65 @@ class TestUserAdministration(APITestCase):
         self.assertTrue(is_revoked(refresh))
 
     def test_changing_the_own_password_keeps_the_session_that_did_it(self):
-        mine = RefreshToken.for_user(self.admin)
+        client, mine = session_client(self.admin)
         other = RefreshToken.for_user(self.admin)
-        self.client.cookies["refresh_token"] = str(mine)
-        response = self.client.patch(
+        response = client.patch(
             f"/api/user/{self.admin.pk}/", {"password": "Another1!x"}, format="json"
         )
         self.assertEqual(response.status_code, 200, response.data)
         self.assertFalse(is_revoked(mine))
         self.assertTrue(is_revoked(other))
+
+    def test_a_renewed_session_is_still_the_one_that_is_kept(self):
+        # Through the token endpoints, as the browser does: the cookie comes
+        # back rotated and the access token names the rotated session
+        client = APIClient()
+        response = client.post(
+            "/api/ctoken/", {"username": "useradmin", "password": "Secret1!x"}
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        first = RefreshToken(client.cookies["refresh_token"].value)
+        response = client.post("/api/ctoken/refresh/")
+        self.assertEqual(response.status_code, 200, response.data)
+        renewed = RefreshToken(client.cookies["refresh_token"].value)
+        self.assertNotEqual(first["jti"], renewed["jti"])
+        other = RefreshToken.for_user(self.admin)
+
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {response.data['access']}")
+        client.cookies.clear()
+        response = client.patch(
+            f"/api/user/{self.admin.pk}/", {"password": "Another1!x"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertFalse(is_revoked(renewed))
+        self.assertTrue(is_revoked(first))
+        self.assertTrue(is_revoked(other))
+
+    def test_the_credentials_of_a_more_privileged_user_are_not_set(self):
+        # Setting the password or the key of somebody else hands their
+        # account over: the user administrator cannot do it for anyone who
+        # holds something they do not
+        staff = user_with("staffer")
+        staff.is_staff = True
+        staff.save()
+        grouped = user_with("grouped")
+        grouped.groups.add(Group.objects.create(name="Elsewhere"))
+        permitted = user_with("permitted", "delete_user")
+        for user in (staff, grouped, permitted):
+            for data in ({"password": "Another1!x"}, {"api_key": "k-new"}):
+                with self.subTest(user=user.username, field=list(data)[0]):
+                    response = self.client.patch(
+                        f"/api/user/{user.pk}/", data, format="json"
+                    )
+                    self.assertEqual(response.status_code, 400, response.data)
+                    self.assertIn(list(data)[0], response.data)
+        # a user within reach, and a superuser, as before
+        response = self.patch_target({"password": "Another1!x"})
+        self.assertEqual(response.status_code, 200, response.data)
+        response = client_for(self.superuser).patch(
+            f"/api/user/{staff.pk}/", {"password": "Another1!x"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.data)
 
     def test_deactivating_closes_the_open_sessions(self):
         refresh = RefreshToken.for_user(self.target)
@@ -190,6 +254,42 @@ class TestUserAdministration(APITestCase):
         refresh = RefreshToken.for_user(self.target)
         self.patch_target({"first_name": "x"})
         self.assertFalse(is_revoked(refresh))
+
+    def test_an_entry_logged_before_the_upgrade_is_redacted_when_read(self):
+        from django.contrib.contenttypes.models import ContentType
+
+        entry = LogEntry.objects.create(
+            content_type=ContentType.objects.get_for_model(User),
+            object_pk=str(self.target.pk),
+            object_id=self.target.pk,
+            object_repr="target",
+            action=LogEntry.Action.UPDATE,
+            changes=json.dumps(
+                {
+                    "password": ["pbkdf2_sha256$old", "pbkdf2_sha256$new"],
+                    "api_key": ["k-old", "k-new"],
+                    "first_name": ["", "Logged"],
+                }
+            ),
+            actor=self.superuser,
+        )
+        reader = user_with("auditor", "view_user")
+        # two models are called logentry: the one of the audit log is meant
+        reader.user_permissions.add(
+            Permission.objects.get(
+                codename="view_logentry", content_type__app_label="auditlog"
+            )
+        )
+        for url in (f"/api/user/{self.target.pk}/audit/", f"/api/audit/{entry.pk}/"):
+            with self.subTest(url=url):
+                response = client_for(reader).get(url)
+                self.assertEqual(response.status_code, 200, response.data)
+                body = json.dumps(response.data)
+                self.assertNotIn("pbkdf2_sha256", body)
+                self.assertNotIn("k-old", body)
+                self.assertNotIn("k-new", body)
+                self.assertIn("password", body)
+                self.assertIn("Logged", body)
 
     def test_the_audit_log_hides_the_hash_and_the_key(self):
         self.patch_target(
@@ -305,6 +405,26 @@ class TestAnalyzerSecrets(APITestCase):
         self.assertIn("api_key", response.data["config"])
         self.analyzer.refresh_from_db()
         self.assertEqual(self.analyzer.type, "kintun")
+
+    def test_changing_the_type_asks_for_the_config_of_the_new_one(self):
+        self.analyzer.config["basic_auth_password"] = "basic-s3cret"
+        self.analyzer.save()
+        response = self.client.patch(
+            f"/api/analyzer/{self.analyzer.pk}/", {"type": "cortex"}, format="json"
+        )
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn("config", response.data)
+        self.assertNotIn("basic-s3cret", json.dumps(response.data))
+        self.analyzer.refresh_from_db()
+        self.assertEqual(self.analyzer.type, "kintun")
+        # with a config of its own the type changes
+        response = self.client.patch(
+            f"/api/analyzer/{self.analyzer.pk}/",
+            {"type": "cortex", "config": {"host": "cortex.test", "api_key": "c-1"}},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertNotIn("basic_auth_password", response.data["config"])
 
     def test_a_patch_without_config_keeps_it(self):
         response = self.client.patch(

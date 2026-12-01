@@ -6,11 +6,16 @@ from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.reverse import reverse
 from rest_framework.validators import UniqueValidator
-from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
+from rest_framework_simplejwt.exceptions import (
+    AuthenticationFailed,
+    InvalidToken,
+    TokenError,
+)
 from rest_framework_simplejwt.serializers import (
     TokenObtainPairSerializer,
     TokenRefreshSerializer,
 )
+from rest_framework_simplejwt.settings import api_settings
 from rest_framework_simplejwt.token_blacklist.models import (
     BlacklistedToken,
     OutstandingToken,
@@ -18,6 +23,7 @@ from rest_framework_simplejwt.token_blacklist.models import (
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from ngen.models import User
+from ngen.tokens import SessionRefreshToken
 from .common.mixins import AuditSerializerMixin
 
 
@@ -33,22 +39,40 @@ def permission_names(permissions):
     }
 
 
+def current_session(request):
+    """
+    The jti of the refresh token of the session that made the request: the
+    ``sid`` claim of its access token, or the refresh cookie when the
+    request came to a token endpoint. None when it cannot be told.
+    """
+    if request is None:
+        return None
+    auth = getattr(request, "auth", None)
+    sid = auth.get(SessionRefreshToken.SESSION_CLAIM) if hasattr(auth, "get") else None
+    if sid:
+        return sid
+    cookie = request.COOKIES.get("refresh_token")
+    if cookie:
+        try:
+            return RefreshToken(cookie)["jti"]
+        except TokenError:
+            pass
+    return None
+
+
 def revoke_tokens(user, request=None):
     """
     Take every live refresh token of the user out of circulation, so that a
     session does not outlive the password it was opened with. The session of
-    the request itself, identified by its refresh cookie, is kept: whoever is
-    changing the password is the one holding it.
+    the request itself is kept: whoever is changing the password is the one
+    holding it.
     """
     tokens = OutstandingToken.objects.filter(
         user=user, expires_at__gt=timezone.now(), blacklistedtoken__isnull=True
     )
-    current = request.COOKIES.get("refresh_token") if request is not None else None
+    current = current_session(request)
     if current:
-        try:
-            tokens = tokens.exclude(jti=RefreshToken(current)["jti"])
-        except TokenError:
-            pass
+        tokens = tokens.exclude(jti=current)
     for token in tokens:
         BlacklistedToken.objects.get_or_create(token=token)
 
@@ -192,9 +216,36 @@ class UserSerializer(serializers.HyperlinkedModelSerializer):
             if not permission_names(added) <= held:
                 errors["user_permissions"] = "You can only add permissions you hold."
 
+        # A credential of somebody else hands their account over: it is only
+        # set for someone who holds nothing the actor does not
+        credentials = [f for f in ("password", "api_key") if f in attrs]
+        if credentials and self.instance is not None and self.instance != actor:
+            if not self.within_reach(self.instance, actor):
+                for field in credentials:
+                    errors[field] = (
+                        "You cannot set the credentials of a user with "
+                        "privileges you do not hold."
+                    )
+
         if errors:
             raise ValidationError(errors)
         return attrs
+
+    @staticmethod
+    def within_reach(user, actor):
+        """
+        Whether the actor holds everything the user holds: the staff flag,
+        the groups and the permissions of their own.
+        """
+        if actor is None:
+            return False
+        if user.is_staff and not actor.is_staff:
+            return False
+        if not set(user.groups.all()) <= set(actor.groups.all()):
+            return False
+        return permission_names(user.user_permissions.all()) <= set(
+            actor.get_all_permissions()
+        )
 
     def create(self, validated_data):
         groups_data = validated_data.pop("groups", None)
@@ -366,6 +417,7 @@ class UserMinifiedSerializer(AuditSerializerMixin):
 
 
 class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
+    token_class = SessionRefreshToken
 
     def validate(self, attrs):
         data = super().validate(attrs)
@@ -409,7 +461,42 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
         return data
 
 
-class CookieTokenRefreshSerializer(TokenRefreshSerializer):
+class SessionTokenRefreshSerializer(TokenRefreshSerializer):
+    """
+    The renewal of simplejwt, with the access token minted after the
+    rotation of the refresh token: that way it names, in its sid claim, the
+    session that is live from now on and not the one that was just rotated.
+    """
+
+    token_class = SessionRefreshToken
+
+    def validate(self, attrs):
+        refresh = self.token_class(attrs["refresh"])
+
+        user_id = refresh.payload.get(api_settings.USER_ID_CLAIM, None)
+        if user_id and (
+            user := User.objects.get(**{api_settings.USER_ID_FIELD: user_id})
+        ):
+            if not api_settings.USER_AUTHENTICATION_RULE(user):
+                raise AuthenticationFailed(
+                    self.error_messages["no_active_account"], "no_active_account"
+                )
+
+        if api_settings.ROTATE_REFRESH_TOKENS:
+            if api_settings.BLACKLIST_AFTER_ROTATION:
+                refresh.blacklist()
+            refresh.set_jti()
+            refresh.set_exp()
+            refresh.set_iat()
+            refresh.outstand()
+
+        data = {"access": str(refresh.access_token)}
+        if api_settings.ROTATE_REFRESH_TOKENS:
+            data["refresh"] = str(refresh)
+        return data
+
+
+class CookieTokenRefreshSerializer(SessionTokenRefreshSerializer):
     refresh = None
 
     def validate(self, attrs):

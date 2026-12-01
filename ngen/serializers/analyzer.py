@@ -35,6 +35,17 @@ class AnalyzerSerializer(AuditSerializerMixin):
         analyzer_type = attrs.get("type") or (
             self.instance.type if self.instance else None
         )
+        if (
+            self.instance is not None
+            and analyzer_type != self.instance.type
+            and "config" not in attrs
+        ):
+            # The stored config belongs to the old type: kept, it would be
+            # read back through the schema of the new one, which may not
+            # mark the same fields as sensitive
+            raise serializers.ValidationError(
+                {"config": "Enter the config of the new type."}
+            )
         # A partial update without config is checked against the stored one
         config = attrs.get("config", self.instance.config if self.instance else {})
         if not isinstance(config, dict):
