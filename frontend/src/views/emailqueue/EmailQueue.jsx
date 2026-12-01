@@ -8,6 +8,7 @@ import TableEmailQueue from "./TableEmailQueue";
 import DetailModalEmailQueue from "./DetailModalEmailQueue";
 import AdvancedPagination from "components/Pagination/AdvancedPagination";
 import Alert from "components/Alert/Alert";
+import PermissionCheck from "components/Auth/PermissionCheck";
 
 const getStatusTabs = (t) => [
   { key: "all", label: t("ngen.email_queue.tab_all"), filter: "", statKey: "total" },
@@ -234,15 +235,17 @@ const EmailQueue = () => {
                   />
                 </Col>
                 <Col sm="auto">
-                  <Button
-                    size="sm"
-                    variant={!stats.pending || stats.pending === 0 ? "outline-secondary" : "outline-primary"}
-                    onClick={() => setSendAllConfirm(true)}
-                    disabled={!stats.pending || stats.pending === 0}
-                    className="text-capitalize"
-                  >
-                    {t("ngen.email_queue.send_all")}
-                  </Button>
+                  <PermissionCheck permissions="send_emailmessage">
+                    <Button
+                      size="sm"
+                      variant={!stats.pending || stats.pending === 0 ? "outline-secondary" : "outline-primary"}
+                      onClick={() => setSendAllConfirm(true)}
+                      disabled={!stats.pending || stats.pending === 0}
+                      className="text-capitalize"
+                    >
+                      {t("ngen.email_queue.send_all")}
+                    </Button>
+                  </PermissionCheck>
                 </Col>
               </Row>
             </Card.Header>

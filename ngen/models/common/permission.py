@@ -51,6 +51,9 @@ class CustomPermissionSupport(models.Model):
             ("use_stringidentifier", "Use StringIdentifier"),
             ("view_dashboard_network_admin", "View Dashboard as network admin"),
             ("view_about_page", "View About page"),
+            # Queueing a message (add_emailmessage) is not putting it on the
+            # wire: sending, resending and retrying ask for this one
+            ("send_emailmessage", "Can send queued email messages"),
             # The contact lookup tool. The view asked for these before they
             # existed, so only superusers could use it
             ("can_do_whois", "Can use the contact lookup"),

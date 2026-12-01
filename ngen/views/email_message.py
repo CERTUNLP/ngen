@@ -1,6 +1,6 @@
 import django_filters
 import logging
-from rest_framework import permissions, filters, viewsets, status
+from rest_framework import filters, viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from django.utils import timezone
@@ -8,7 +8,7 @@ from constance import config
 from ngen import models, serializers
 from ngen.filters import NgenSearchFilter
 from ngen.mailer.email_handler import EmailHandler
-from ngen.permissions import CustomModelPermissions
+from ngen.permissions import ActionPermission, CustomModelPermissions
 from ngen.tasks import async_send_email
 
 logger = logging.getLogger(__name__)
@@ -36,13 +36,29 @@ class EmailMessageViewSet(viewsets.ModelViewSet):
     ordering_fields = ["id", "created", "modified", "date", "subject"]
     serializer_class = serializers.EmailMessageListSerializer
     permission_classes = [CustomModelPermissions]
+    # Queueing a message (add) is not the same as putting mail on the wire or
+    # taking it off the queue: the actions below ask for their own permission
+    action_permissions = {
+        "send_queued": "ngen.send_emailmessage",
+        "send_all_pending": "ngen.send_emailmessage",
+        "resend": "ngen.send_emailmessage",
+        "retry": "ngen.send_emailmessage",
+        "send_email": "ngen.send_emailmessage",
+        "discard": "ngen.change_emailmessage",
+        "cancel_dispatched": "ngen.change_emailmessage",
+    }
 
     def get_serializer_class(self):
         if self.action in ("list", "retrieve"):
             return serializers.EmailMessageListSerializer
         return serializers.EmailMessageSerializer
 
-    @action(detail=True, methods=["post"], url_path="send")
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="send",
+        permission_classes=[ActionPermission],
+    )
     def send_queued(self, request, pk=None):
         email_message = self.get_object()
         if email_message.status == models.EmailMessage.Status.SENT:
@@ -72,7 +88,12 @@ class EmailMessageViewSet(viewsets.ModelViewSet):
         )
         return Response({"status": "dispatched", "id": email_message.id})
 
-    @action(detail=False, methods=["post"], url_path="send_all_pending")
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path="send_all_pending",
+        permission_classes=[ActionPermission],
+    )
     def send_all_pending(self, request):
         pending = models.EmailMessage.objects.filter(
             status=models.EmailMessage.Status.PENDING
@@ -89,7 +110,12 @@ class EmailMessageViewSet(viewsets.ModelViewSet):
         )
         return Response({"status": "dispatched", "count": len(ids)})
 
-    @action(detail=True, methods=["post"], url_path="resend")
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="resend",
+        permission_classes=[ActionPermission],
+    )
     def resend(self, request, pk=None):
         original = self.get_object()
         if original.status not in (
@@ -132,7 +158,12 @@ class EmailMessageViewSet(viewsets.ModelViewSet):
             status=status.HTTP_201_CREATED,
         )
 
-    @action(detail=True, methods=["post"], url_path="discard")
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="discard",
+        permission_classes=[ActionPermission],
+    )
     def discard(self, request, pk=None):
         email_message = self.get_object()
         if email_message.status == models.EmailMessage.Status.SENT:
@@ -162,7 +193,12 @@ class EmailMessageViewSet(viewsets.ModelViewSet):
         )
         return Response({"status": "discarded", "id": email_message.id})
 
-    @action(detail=True, methods=["post"], url_path="cancel")
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="cancel",
+        permission_classes=[ActionPermission],
+    )
     def cancel_dispatched(self, request, pk=None):
         email_message = self.get_object()
         if email_message.status not in (
@@ -182,7 +218,12 @@ class EmailMessageViewSet(viewsets.ModelViewSet):
         )
         return Response({"status": "cancelled", "id": email_message.id})
 
-    @action(detail=True, methods=["post"], url_path="retry")
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="retry",
+        permission_classes=[ActionPermission],
+    )
     def retry(self, request, pk=None):
         original = self.get_object()
         if original.status != models.EmailMessage.Status.FAILED:
@@ -278,7 +319,12 @@ class EmailMessageViewSet(viewsets.ModelViewSet):
             "last_error": email_message.last_error,
         })
 
-    @action(detail=False, methods=["post"], url_path="send_email")
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path="send_email",
+        permission_classes=[ActionPermission],
+    )
     def send_email(self, request):
         try:
             validation = self.validate_params(request)
