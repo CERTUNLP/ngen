@@ -47,7 +47,9 @@ def render_report_content(html, event):
     Only the fields of EVENT_PLACEHOLDERS are filled, escaped, and anything
     else is left as written. The text gets the same cleaning the report
     fields get on save, so that the notes of an event, which are stored as
-    written, reach the mail with the same allowed tags.
+    written, reach the mail with the same allowed tags. Cleaned after the
+    filling: a placeholder inside an attribute could otherwise complete a
+    link into a script once the cleaning is done.
     """
 
     def fill(match):
@@ -66,8 +68,8 @@ def render_report_content(html, event):
             value = localize(value)
         return escape(str(value))
 
-    clean = bleach.clean(str(html or ""), **get_bleach_default_options())
-    return mark_safe(PLACEHOLDER.sub(fill, clean))
+    filled = PLACEHOLDER.sub(fill, str(html or ""))
+    return mark_safe(bleach.clean(filled, **get_bleach_default_options()))
 
 
 @register.simple_tag

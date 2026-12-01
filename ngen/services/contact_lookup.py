@@ -111,7 +111,7 @@ class ContactLookupService:
     SECURITYTXT_TIMEOUT = 10
     SECURITYTXT_MAX_BYTES = 64 * 1024
     SECURITYTXT_PORTS = (80, 443)
-    SECURITYTXT_REDIRECTS = (301, 302, 307, 308)
+    SECURITYTXT_REDIRECTS = (301, 302, 303, 307, 308)
 
     @staticmethod
     def is_public_host(hostname):

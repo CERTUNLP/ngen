@@ -101,6 +101,15 @@ class TestReportPlaceholders(TestCase):
         self.assertNotIn("onerror", rendered)
         self.assertIn("&lt;b&gt;x&lt;/b&gt;", rendered)
 
+    def test_a_placeholder_does_not_complete_a_link_into_a_script(self):
+        # Cleaned after the filling: with the domain empty, the href would
+        # otherwise become javascript:alert(1) once the cleaning is done
+        rendered = render_report_content(
+            '<a href="java{{ event.domain }}script:alert(1)">open</a>', self.event
+        )
+        self.assertNotIn("javascript:", rendered)
+        self.assertIn("open", rendered)
+
     def test_a_file_outside_the_media_and_static_roots_is_not_read(self):
         self.assertEqual(encode_static("/etc/passwd"), "")
         self.assertEqual(encode_static("/etc/../etc/hostname"), "")
@@ -246,6 +255,39 @@ class TestContactLookup(APITestCase):
         self.assertEqual(response.status_code, 202)
         delay.assert_called_once_with("example.com", scope=None)
 
+    def test_whoever_queued_the_lookup_reads_its_result(self):
+        analyst = user_with("whois", "can_do_whois", "can_do_whois_full")
+        with patch("ngen.views.tools.whois_lookup.delay") as delay:
+            delay.return_value.id = "task-1"
+            response = client_for(analyst).post(
+                "/api/lookup/", {"ip_or_domain": "example.com"}, format="json"
+            )
+        self.assertEqual(response.status_code, 202)
+        url = response.data["url"]
+        self.assertTrue(url.endswith("/api/result/task-1/"))
+
+        other = user_with("other", "can_do_whois", "can_do_whois_full")
+        staff = user_with("staff")
+        staff.is_staff = True
+        staff.save()
+        with patch("ngen.views.tools.AsyncResult") as async_result:
+            async_result.return_value.state = "SUCCESS"
+            async_result.return_value.result = {"whois": "ok"}
+            self.assertEqual(client_for(analyst).get(url).status_code, 200)
+            self.assertEqual(
+                client_for(analyst).get(url).data["result"], {"whois": "ok"}
+            )
+            self.assertEqual(client_for(other).get(url).status_code, 403)
+            self.assertEqual(client_for(staff).get(url).status_code, 200)
+            # a task nobody queued through the lookup is for the staff only
+            self.assertEqual(
+                client_for(analyst).get("/api/result/task-2/").status_code, 403
+            )
+            self.assertEqual(
+                client_for(staff).get("/api/result/task-2/").status_code, 200
+            )
+        self.assertEqual(APIClient().get(url).status_code, 401)
+
     def test_the_security_txt_is_only_fetched_from_a_public_web_host(self):
         public = [(2, 1, 6, "", ("93.184.216.34", 0))]
         private = [(2, 1, 6, "", ("10.0.0.1", 0))]
@@ -290,24 +332,32 @@ class TestContactLookup(APITestCase):
         self.assertEqual(get.call_args.kwargs["timeout"], 10)
 
     def test_one_redirect_to_a_public_host_is_followed(self):
-        redirect = MagicMock(status_code=301, headers={"Location": "/security.txt"})
-        final = MagicMock(status_code=200, encoding="utf-8")
-        final.raw.read.return_value = b"Contact: mailto:abuse@example.com\n"
-        answers = []
-        for answer in (redirect, final):
-            context = MagicMock()
-            context.__enter__.return_value = answer
-            answers.append(context)
-        with patch(
-            "ngen.services.contact_lookup.socket.getaddrinfo",
-            return_value=[(2, 1, 6, "", ("93.184.216.34", 0))],
-        ), patch(
-            "ngen.services.contact_lookup.requests.get", side_effect=answers
-        ) as get:
-            result = ContactLookupService.securitytxt_lookup("example.com", "DOMAIN")
-        self.assertEqual(result["abuse_emails"], ["abuse@example.com"])
-        self.assertEqual(get.call_count, 2)
-        self.assertEqual(get.call_args.args[0], "https://example.com/security.txt")
+        for status_code in (301, 302, 303, 307, 308):
+            with self.subTest(status_code=status_code):
+                redirect = MagicMock(
+                    status_code=status_code, headers={"Location": "/security.txt"}
+                )
+                final = MagicMock(status_code=200, encoding="utf-8")
+                final.raw.read.return_value = b"Contact: mailto:abuse@example.com\n"
+                answers = []
+                for answer in (redirect, final):
+                    context = MagicMock()
+                    context.__enter__.return_value = answer
+                    answers.append(context)
+                with patch(
+                    "ngen.services.contact_lookup.socket.getaddrinfo",
+                    return_value=[(2, 1, 6, "", ("93.184.216.34", 0))],
+                ), patch(
+                    "ngen.services.contact_lookup.requests.get", side_effect=answers
+                ) as get:
+                    result = ContactLookupService.securitytxt_lookup(
+                        "example.com", "DOMAIN"
+                    )
+                self.assertEqual(result["abuse_emails"], ["abuse@example.com"])
+                self.assertEqual(get.call_count, 2)
+                self.assertEqual(
+                    get.call_args.args[0], "https://example.com/security.txt"
+                )
 
     def test_a_private_host_is_not_requested(self):
         with patch("ngen.services.contact_lookup.socket.getaddrinfo") as resolve, patch(

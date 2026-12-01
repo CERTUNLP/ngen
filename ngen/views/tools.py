@@ -4,6 +4,7 @@ import random
 import django_filters
 from auditlog.models import LogEntry
 from django.contrib.contenttypes.models import ContentType
+from django.core.cache import cache
 from django.urls import reverse
 from django.views.generic import TemplateView
 from PIL import Image
@@ -381,6 +382,8 @@ class WhoisLookupView(APIView):
             raise PermissionDenied()
 
         task = whois_lookup.delay(ip_or_domain, scope=scope)
+        # Whoever queued it is the one who reads the result
+        cache.set(lookup_task_key(task.id), request.user.pk, LOOKUP_TASK_TTL)
 
         return Response(
             {
@@ -432,14 +435,30 @@ class AddressInfoView(APIView):
         return Response(data, status=status.HTTP_200_OK)
 
 
+# For how long the result of a lookup is readable by whoever queued it
+LOOKUP_TASK_TTL = 60 * 60
+
+
+def lookup_task_key(task_id):
+    return f"lookup-task:{task_id}"
+
+
 class TaskStatusView(APIView):
     """
-    Consulta el estado de la tarea dada su ID.
+    Consulta el estado de la tarea dada su ID: a staff member reads any task,
+    whoever queued a lookup reads that one.
     """
 
-    permission_classes = [permissions.IsAdminUser]
+    permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request, task_id):
+        user = request.user
+        if not (
+            user.is_staff
+            or user.is_superuser
+            or cache.get(lookup_task_key(task_id)) == user.pk
+        ):
+            raise PermissionDenied()
         task_result = AsyncResult(task_id)
 
         if task_result.state == "PENDING":
