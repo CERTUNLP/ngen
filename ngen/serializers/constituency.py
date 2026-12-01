@@ -87,6 +87,12 @@ class ContactSerializer(AuditSerializerMixin):
 
 
 class NetworkAdminContactSerializer(ContactSerializer):
+    # Only the networks of the user, prefetched by the view: a contact may
+    # also belong to networks of others
+    networks = serializers.HyperlinkedRelatedField(
+        many=True, read_only=True, view_name="networkadminnetwork-detail"
+    )
+
     class Meta(ContactSerializer.Meta):
         fields = [f for f in ContactSerializer.Meta.fields if f not in ["users"]]
         extra_kwargs = {

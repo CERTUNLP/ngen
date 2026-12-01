@@ -491,6 +491,25 @@ class ContactFilter(BaseFilter):
         }
 
 
+class NetworkAdminContactFilter(ContactFilter):
+    """
+    ContactFilter for a network admin: filtering by network only matches
+    the networks of the user, so that the id of a network of another
+    contact cannot be tied to a contact they share.
+    """
+
+    network_id = django_filters.NumberFilter(method="filter_by_own_network")
+
+    def filter_by_own_network(self, queryset, name, value):
+        """
+        Filter by a network of the user. Both conditions go in one filter()
+        call so they apply to the same network.
+        """
+        return queryset.filter(
+            networks__id=value, networks__contacts__users=self.request.user
+        )
+
+
 class PlaybookFilter(BaseFilter):
     """
     Playbook model filter.

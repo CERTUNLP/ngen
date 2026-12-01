@@ -345,6 +345,44 @@ class NetworkAdminTestCase(APITestCase):
                 )
                 self.assertEqual(response.data["count"], 1)
 
+    def test_the_communication_channels_are_not_reachable(self):
+        # A channel names the reporter and the internal addresses that the
+        # network admin serializers leave out
+        for path in [
+            f"event/{self.own_events[0].id}/communicationchannels/",
+            f"event/{self.own_events[0].id}/communicationchannels/1/",
+            f"case/{self.own_case.id}/communicationchannels/",
+            f"case/{self.own_case.id}/communicationchannels/1/",
+        ]:
+            with self.subTest(path=path):
+                response = self.client.get(self.url(path))
+                self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+                response = self.client.post(self.url(path), {}, format="json")
+                self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_a_shared_contact_shows_only_their_networks(self):
+        # A contact of one of their networks is also a contact of a network
+        # of someone else: the contact is visible, that network is not
+        self.network.contacts.add(self.other_contact)
+
+        response = self.client.get(self.url(f"contact/{self.other_contact.id}/"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            response.data["networks"],
+            [f"http://testserver{NETWORK_ADMIN}network/{self.network.id}/"],
+        )
+
+        # Nor can the filter tie the foreign network to the contact
+        response = self.client.get(
+            self.url("contact/"), {"network_id": self.other_network.id}
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 0)
+        response = self.client.get(
+            self.url("contact/"), {"network_id": self.network.id}
+        )
+        self.assertEqual(response.data["count"], 2)
+
     def test_a_shared_case_shows_only_their_events(self):
         response = self.client.get(self.url(f"case/{self.mixed_case.id}/"))
         self.assertEqual(response.status_code, status.HTTP_200_OK)

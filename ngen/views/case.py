@@ -327,7 +327,19 @@ class EventViewSet(BaseCommunicationChannelsViewSet):
         )
 
 
-class NetworkAdminEventViewSet(EventViewSet):
+class WithoutCommunicationChannels:
+    """
+    The nested routes of the communication channels are not for a network
+    admin: a channel names the reporter and internal addresses the network
+    admin serializers leave out. Without the mapping of the action the
+    router does not register the routes.
+    """
+
+    communication_channels = None
+    communication_channels_detail = None
+
+
+class NetworkAdminEventViewSet(WithoutCommunicationChannels, EventViewSet):
     serializer_class = serializers.NetworkAdminEventSerializer
     permission_classes = [CustomMethodApiViewPermission]
     required_permissions = {
@@ -371,7 +383,7 @@ class CaseViewSet(BaseCommunicationChannelsViewSet):
     permission_classes = [CustomModelPermissions]
 
 
-class NetworkAdminCaseViewSet(CaseViewSet):
+class NetworkAdminCaseViewSet(WithoutCommunicationChannels, CaseViewSet):
     serializer_class = serializers.NetworkAdminCaseSerializer
     # Not by the addresses of the events: in a case shared with another
     # network a hit would reveal an address that is not theirs

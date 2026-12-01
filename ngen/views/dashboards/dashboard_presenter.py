@@ -204,11 +204,9 @@ class NetworkAdminDashboardPresenter(DashboardPresenter):
         """
         if not self.network_entities:
             user = self.get_current_user()
-            # distinct: a network with two contacts of the user is joined twice
-            own_networks = Network.objects.filter(contacts__users=user).distinct()
             self.network_entities = (
                 NetworkEntity.objects.prefetch_related(
-                    Prefetch("networks", queryset=own_networks)
+                    Prefetch("networks", queryset=Network.objects.of_user(user))
                 )
                 .filter(networks__contacts__users=user)
                 .distinct()
