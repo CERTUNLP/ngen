@@ -1,6 +1,6 @@
 from django.test import override_settings
 from rest_framework import status
-from rest_framework.test import APITestCase
+from rest_framework.test import APIClient
 
 from ngen.tests.api.api_test_case_with_login import APITestCaseWithLogin
 
@@ -29,5 +29,5 @@ class DisabledSearchTestCase(APITestCaseWithLogin):
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
     def test_it_still_asks_for_credentials(self):
-        response = APITestCase.client_class().get("/api/search/case/")
+        response = APIClient().get("/api/search/case/")
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
