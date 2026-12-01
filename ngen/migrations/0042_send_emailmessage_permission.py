@@ -82,5 +82,8 @@ class Migration(migrations.Migration):
                 ),
             },
         ),
+        # Not undone on rollback: the permission and the grants stay, harmless
+        # without the code that asks for them, and a later migrate does not
+        # grant anything twice
         migrations.RunPython(grant_send_to_queuers, migrations.RunPython.noop),
     ]

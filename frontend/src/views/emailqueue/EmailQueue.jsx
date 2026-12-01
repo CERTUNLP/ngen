@@ -234,8 +234,8 @@ const EmailQueue = () => {
                     }
                   />
                 </Col>
-                <Col sm="auto">
-                  <PermissionCheck permissions="send_emailmessage">
+                <PermissionCheck permissions="send_emailmessage">
+                  <Col sm="auto">
                     <Button
                       size="sm"
                       variant={!stats.pending || stats.pending === 0 ? "outline-secondary" : "outline-primary"}
@@ -245,8 +245,8 @@ const EmailQueue = () => {
                     >
                       {t("ngen.email_queue.send_all")}
                     </Button>
-                  </PermissionCheck>
-                </Col>
+                  </Col>
+                </PermissionCheck>
               </Row>
             </Card.Header>
             <Card.Body>

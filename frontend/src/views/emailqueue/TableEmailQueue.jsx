@@ -53,7 +53,7 @@ const retryColumn = (msg, t, onRetry, sendingId) => {
     );
   }
   if (!currentUserHasPermissions("send_emailmessage")) {
-    return "-";
+    return <span className="text-muted">-</span>;
   }
   return (
     <CrudButton
