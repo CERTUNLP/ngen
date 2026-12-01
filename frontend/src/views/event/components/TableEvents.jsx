@@ -57,6 +57,9 @@ const TableEvents = ({
   disableColumnTag,
   disableMarkSolved,
   basePath = "",
+  // The route of the cases is chosen on its own: a user may reach the events
+  // through one prefix and the cases through another
+  casesBasePath = basePath,
   setRefresh
 }) => {
   const [deleteUrl, setDeleteUrl] = useState();
@@ -156,9 +159,9 @@ const TableEvents = ({
     navigate(basePath + "/events/view/" + id);
   };
 
-  const navigateToCase = (url, basePath) => {
+  const navigateToCase = (url, casesBasePath) => {
     const id = url.split("/").slice(-2)[0];
-    navigate(basePath + "/cases/view/" + id);
+    navigate(casesBasePath + "/cases/view/" + id);
   };
 
   // Función para determinar el color de fondo según el tag del evento
@@ -320,7 +323,7 @@ const TableEvents = ({
                       <td>
                         <CrudButton
                           type="goto"
-                          to={`${basePath}/cases/view/${event.case.split("/").slice(-2)[0]}`}
+                          to={`${casesBasePath}/cases/view/${event.case.split("/").slice(-2)[0]}`}
                           text={t("ngen.case_one")}
                         />
                       </td>

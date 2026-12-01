@@ -271,6 +271,7 @@ const DashDefault = ({ routeParams }) => {
               taxonomyNames={taxonomyNames}
               loading={loadingEvents}
               basePath={eventsBasePath}
+              casesBasePath={casesBasePath}
             />
           </Col>
           <Col>
