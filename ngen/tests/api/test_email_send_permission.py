@@ -130,6 +130,9 @@ class TestEmailActionsPermissions(APITestCase):
         queuer.permissions.add(Permission.objects.get(codename="add_emailmessage"))
         reader = Group.objects.create(name="reader")
         reader.permissions.add(Permission.objects.get(codename="view_emailmessage"))
+        # the same for a user with the permission of their own
+        own_queuer = user_with("own_queuer", "add_emailmessage")
+        own_reader = user_with("own_reader", "view_emailmessage")
 
         migration = import_module("ngen.migrations.0042_send_emailmessage_permission")
         migration.grant_send_to_queuers(apps, None)
@@ -139,6 +142,12 @@ class TestEmailActionsPermissions(APITestCase):
         )
         self.assertFalse(
             reader.permissions.filter(codename="send_emailmessage").exists()
+        )
+        self.assertTrue(
+            own_queuer.user_permissions.filter(codename="send_emailmessage").exists()
+        )
+        self.assertFalse(
+            own_reader.user_permissions.filter(codename="send_emailmessage").exists()
         )
 
     def test_taking_mail_off_the_queue_is_editing_it(self):

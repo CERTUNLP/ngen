@@ -5,12 +5,14 @@ from django.db import migrations
 
 def grant_send_to_queuers(apps, schema_editor):
     """
-    Until now, queueing a message (add_emailmessage) was what let a group
-    send it. The groups that could send yesterday keep sending today.
+    Until now, queueing a message (add_emailmessage) was what let a group,
+    or a user with the permission of their own, send it. Whoever could send
+    yesterday keeps sending today.
     """
     Group = apps.get_model("auth", "Group")
     Permission = apps.get_model("auth", "Permission")
     ContentType = apps.get_model("contenttypes", "ContentType")
+    User = apps.get_model("ngen", "User")
 
     content_type, _ = ContentType.objects.get_or_create(
         app_label="ngen", model="custompermissionsupport"
@@ -26,6 +28,12 @@ def grant_send_to_queuers(apps, schema_editor):
     ).distinct()
     for group in queuers:
         group.permissions.add(send)
+    users = User.objects.filter(
+        user_permissions__codename="add_emailmessage",
+        user_permissions__content_type__app_label="ngen",
+    ).distinct()
+    for user in users:
+        user.user_permissions.add(send)
 
 
 class Migration(migrations.Migration):
