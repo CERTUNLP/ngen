@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import i18n from "i18next";
 import { ThemeContext } from "../../../../contexts/ThemeContext";
 import { logout } from "../../../../api/services/auth";
+import PermissionCheck from "../../../../components/Auth/PermissionCheck";
 
 const CURRENT_LANG = (i18n.language || localStorage.getItem("NGEN_LANG") || "en").substring(0, 2);
 
@@ -71,10 +72,12 @@ const NavRight = () => {
 
           <Dropdown.Divider />
 
-          <Dropdown.Item as={Link} to="/profile" className="pref-item">
-            <i className="feather icon-user" />
-            <span>{t("ngen.user.profile")}</span>
-          </Dropdown.Item>
+          <PermissionCheck permissions="view_userprofile">
+            <Dropdown.Item as={Link} to="/profile" className="pref-item">
+              <i className="feather icon-user" />
+              <span>{t("ngen.user.profile")}</span>
+            </Dropdown.Item>
+          </PermissionCheck>
 
           <Dropdown.Item
             as="button"

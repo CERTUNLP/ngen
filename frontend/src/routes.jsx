@@ -558,7 +558,7 @@ const routes = [
     path: "/tools/lookup",
     layout: AdminLayout,
     guard: PermissionGuard,
-    permissions: ["view_lookup"],
+    permissions: ["can_do_whois"],
     element: lazy(() => import("./views/tools/lookup/ShowLookup"))
   },
   {
