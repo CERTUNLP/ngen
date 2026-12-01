@@ -69,6 +69,10 @@ const TableCase = ({
   const [list, setList] = useState([]);
   const [showCloseCaseModal, setShowCloseCaseModal] = useState(false);
   const [closeCaseInfo, setCloseCaseInfo] = useState(null);
+
+  // Closing is a PATCH to the url of the case, so the permission it asks for
+  // is the one of that endpoint, not the one of the route the table lives in
+  const closeCasePermission = (caseItem) => (caseItem.url?.includes("/networkadmin/") ? "change_case_network_admin" : "change_case");
   const [closingCase, setClosingCase] = useState(false);
   const [solvedCases, setSolvedCases] = useState(new Set());
 
@@ -418,7 +422,7 @@ const TableCase = ({
                       <CrudButton type="delete" onClick={() => Delete(caseItem.url)} permissions="delete_case" />
                     ))}
                   {!disableCloseCase && (
-                    <PermissionCheck permissions={basePath ? "change_case_network_admin" : "change_case"}>
+                    <PermissionCheck permissions={closeCasePermission(caseItem)}>
                       <Button
                         type="button"
                         className="btn-icon btn-rounded"
