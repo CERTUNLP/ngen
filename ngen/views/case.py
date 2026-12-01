@@ -13,6 +13,7 @@ from ngen.filters import (
     CaseFilter,
     CaseTemplateFilter,
     NetworkAdminCaseFilter,
+    NetworkAdminEventFilter,
     NgenSearchFilter,
 )
 from ngen.tasks import create_cases_for_matching_events
@@ -137,7 +138,9 @@ class EventViewSet(BaseCommunicationChannelsViewSet):
         user = request.user
         contact = None
         if not user.is_superuser:
-            contact = event.network.contacts.filter(users=user).first()
+            # an event without a network has no contacts to be one of
+            if event.network is not None:
+                contact = event.network.contacts.filter(users=user).first()
 
             if not contact:
                 return Response(
@@ -341,6 +344,9 @@ class WithoutCommunicationChannels:
 
 class NetworkAdminEventViewSet(WithoutCommunicationChannels, EventViewSet):
     serializer_class = serializers.NetworkAdminEventSerializer
+    filterset_class = NetworkAdminEventFilter
+    # Not by the reporter, whom their serializer leaves out
+    ordering_fields = [f for f in EventViewSet.ordering_fields if f != "reporter"]
     permission_classes = [CustomMethodApiViewPermission]
     required_permissions = {
         "GET": ["ngen.view_event_network_admin"],
@@ -389,6 +395,12 @@ class NetworkAdminCaseViewSet(WithoutCommunicationChannels, CaseViewSet):
     # network a hit would reveal an address that is not theirs
     search_fields = ["name", "uuid"]
     filterset_class = NetworkAdminCaseFilter
+    # Nor by the analysts, whom their serializer leaves out
+    ordering_fields = [
+        f
+        for f in CaseViewSet.ordering_fields
+        if f not in ("assigned", "user_creator", "casetemplate_creator")
+    ]
     permission_classes = [CustomMethodApiViewPermission]
     required_permissions = {
         "GET": ["ngen.view_case_network_admin"],

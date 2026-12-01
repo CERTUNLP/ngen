@@ -223,6 +223,16 @@ class EventFilter(BaseFilter, NgenAddressModelFilter):
         }
 
 
+class NetworkAdminEventFilter(EventFilter):
+    """
+    EventFilter for a network admin: without the reporter, which their
+    serializer leaves out and the filter would otherwise confirm.
+    """
+
+    class Meta(EventFilter.Meta):
+        fields = {k: v for k, v in EventFilter.Meta.fields.items() if k != "reporter"}
+
+
 class CaseFilter(BaseFilter):
     """
     Event model filter.
@@ -309,6 +319,15 @@ class NetworkAdminCaseFilter(CaseFilter):
         Filter by domain or subdomains, among the events of the user.
         """
         return self.filter_by_own_events(queryset, events__domain__endswith=value)
+
+    class Meta(CaseFilter.Meta):
+        # Nor by whom the case is assigned to or created by: their serializer
+        # leaves the analysts out
+        fields = {
+            k: v
+            for k, v in CaseFilter.Meta.fields.items()
+            if k not in ("assigned", "casetemplate_creator")
+        }
 
 
 class FeedFilter(BaseFilter):

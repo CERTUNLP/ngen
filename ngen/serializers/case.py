@@ -405,11 +405,12 @@ class NetworkAdminCaseSerializer(CaseSerializer):
     ones they are allowed to follow.
     """
 
-    events = serializers.HyperlinkedRelatedField(
-        many=True,
-        queryset=models.Event.objects.all(),
-        view_name="networkadminevent-detail",
-    )
+    # The events of other networks are left out, together with their
+    # evidence: the network admin cannot read them, so links would only
+    # break the case view. Computed here, not by patching what the parent
+    # built for every event of the case
+    events = serializers.SerializerMethodField()
+    evidence_events = serializers.SerializerMethodField()
     children = serializers.HyperlinkedRelatedField(
         many=True, read_only=True, view_name="networkadmincase-detail"
     )
@@ -427,22 +428,20 @@ class NetworkAdminCaseSerializer(CaseSerializer):
             "url": {"view_name": "networkadmincase-detail"},
         }
 
-    def to_representation(self, instance):
-        # The events of other networks are left out, together with their
-        # evidence: the network admin cannot read them, so links would only
-        # break the case view
-        data = super().to_representation(instance)
-        request = self.context["request"]
-        own_events = instance.events.filter(
-            network__contacts__users=request.user
+    def own_events(self, case):
+        return case.events.filter(
+            network__contacts__users=self.context["request"].user
         ).distinct()
-        data["events"] = network_admin_detail_links(own_events, request)
+
+    def get_events(self, obj):
+        return network_admin_detail_links(self.own_events(obj), self.context["request"])
+
+    def get_evidence_events(self, obj):
         evidence = models.Evidence.objects.filter(
             content_type=ContentType.objects.get_for_model(models.Event),
-            object_id__in=own_events.values_list("id", flat=True),
+            object_id__in=self.own_events(obj).values_list("id", flat=True),
         )
-        data["evidence_events"] = network_admin_detail_links(evidence, request)
-        return data
+        return network_admin_detail_links(evidence, self.context["request"])
 
     def get_evidence(self, obj):
         return network_admin_detail_links(
@@ -494,7 +493,9 @@ class CaseSerializerReducedWithEventsCount(CaseSerializerReduced):
         fields = CaseSerializerReduced.Meta.fields + ["events_count"]
 
     def get_events_count(self, obj):
-        return obj.events.count()
+        # A presenter may have counted them already, within a scope of its own
+        counted = getattr(obj, "events_count", None)
+        return counted if counted is not None else obj.events.count()
 
 
 class CaseTemplateSerializer(AuditSerializerMixin):

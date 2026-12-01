@@ -452,6 +452,56 @@ class NetworkAdminTestCase(APITestCase):
 
     # The one thing they may do
 
+    def test_the_inherited_actions_are_refused(self):
+        event = self.own_events[0]
+        for path in [
+            f"event/{event.id}/retest/",
+            f"event/{event.id}/importplaybooktasks/",
+            "event/simulate/",
+        ]:
+            with self.subTest(path=path):
+                response = self.client.post(self.url(path), {}, format="json")
+                self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_the_analysts_cannot_be_told_through_filters_or_ordering(self):
+        # Their serializers leave the analysts out; a filter or an ordering
+        # by them would say who they are, so they are not there to use
+        analyst = User.objects.get(username="ngen")
+        Case.objects.filter(pk=self.own_case.pk).update(assigned=analyst)
+        for path, params in [
+            ("case/", {"assigned": analyst.id}),
+            ("case/", {"assigned": analyst.id + 1000}),
+            ("case/", {"casetemplate_creator": 1}),
+            ("event/", {"reporter": analyst.id}),
+            ("event/", {"reporter": analyst.id + 1000}),
+        ]:
+            with self.subTest(path=path, params=params):
+                response = self.client.get(self.url(path), params)
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                self.assertEqual(
+                    response.data["count"],
+                    self.client.get(self.url(path)).data["count"],
+                )
+        for path, ordering in [
+            ("case/", "assigned"),
+            ("case/", "-user_creator"),
+            ("event/", "reporter"),
+        ]:
+            with self.subTest(path=path, ordering=ordering):
+                response = self.client.get(self.url(path), {"ordering": ordering})
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_marking_an_event_without_a_network_as_solved_is_refused(self):
+        orphan = self.create_event("203.0.113.9")
+        # the default network of the fixture takes every address: taken away
+        Event.objects.filter(pk=orphan.pk).update(network=None)
+        orphan.refresh_from_db()
+        self.assertIsNone(orphan.network)
+        response = self.client.post(
+            self.url(f"event/marksolved/{orphan.uuid}/"), {}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
     def test_can_mark_their_own_events_as_solved_only(self):
         own = self.client.post(
             self.url(f"event/marksolved/{self.own_events[0].uuid}/"), {}, format="json"
@@ -489,6 +539,10 @@ class NetworkAdminTestCase(APITestCase):
         self.assertEqual(
             sorted(uuids), sorted([str(self.own_case.uuid), str(self.mixed_case.uuid)])
         )
+        # and the shared case counts their event only
+        counts = {c["uuid"]: c["events_count"] for c in cases.data["cases"]}
+        self.assertEqual(counts[str(self.mixed_case.uuid)], 1)
+        self.assertEqual(counts[str(self.own_case.uuid)], 2)
 
     def test_dashboard_feeds_and_entities_are_scoped_too(self):
         feeds = self.dashboard(self.client, "feeds")

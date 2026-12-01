@@ -190,10 +190,19 @@ class NetworkAdminDashboardPresenter(DashboardPresenter):
         )
 
     def get_cases(self):
+        user = self.get_current_user()
         return (
             super()
             .get_cases()
-            .filter(events__network__contacts__users=self.get_current_user())
+            .filter(events__network__contacts__users=user)
+            # the count of events of a shared case is the count of theirs
+            .annotate(
+                events_count=Count(
+                    "events",
+                    filter=Q(events__network__contacts__users=user),
+                    distinct=True,
+                )
+            )
             .distinct()
         )
 
