@@ -3,6 +3,7 @@ from django.conf import settings
 from django.contrib.auth.models import Group, Permission
 from django.urls import reverse
 from rest_framework import permissions, filters, status, viewsets, mixins
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
@@ -82,6 +83,12 @@ class UserViewSet(viewsets.ModelViewSet):
     ]
     serializer_class = serializers.UserSerializer
     permission_classes = [CustomModelPermissions]
+
+    def perform_destroy(self, instance):
+        # The same rule the serializer applies to edits
+        if instance.is_superuser and not self.request.user.is_superuser:
+            raise PermissionDenied("Only a superuser can delete a superuser.")
+        super().perform_destroy(instance)
 
 
 class UserProfileViewSet(

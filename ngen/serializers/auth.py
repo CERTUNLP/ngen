@@ -1,18 +1,56 @@
 from django.contrib.auth.models import Group, Permission
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ObjectDoesNotExist
+from django.utils import timezone
 from rest_framework import serializers
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.reverse import reverse
 from rest_framework.validators import UniqueValidator
-from rest_framework_simplejwt.exceptions import InvalidToken
+from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
 from rest_framework_simplejwt.serializers import (
     TokenObtainPairSerializer,
     TokenRefreshSerializer,
 )
+from rest_framework_simplejwt.token_blacklist.models import (
+    BlacklistedToken,
+    OutstandingToken,
+)
+from rest_framework_simplejwt.tokens import RefreshToken
 
 from ngen.models import User
 from .common.mixins import AuditSerializerMixin
+
+
+def permission_names(permissions):
+    """
+    The "app_label.codename" names of the given Permission objects.
+    """
+    return {
+        f"{app_label}.{codename}"
+        for app_label, codename in Permission.objects.filter(
+            pk__in=[permission.pk for permission in permissions]
+        ).values_list("content_type__app_label", "codename")
+    }
+
+
+def revoke_tokens(user, request=None):
+    """
+    Take every live refresh token of the user out of circulation, so that a
+    session does not outlive the password it was opened with. The session of
+    the request itself, identified by its refresh cookie, is kept: whoever is
+    changing the password is the one holding it.
+    """
+    tokens = OutstandingToken.objects.filter(
+        user=user, expires_at__gt=timezone.now(), blacklistedtoken__isnull=True
+    )
+    current = request.COOKIES.get("refresh_token") if request is not None else None
+    if current:
+        try:
+            tokens = tokens.exclude(jti=RefreshToken(current)["jti"])
+        except TokenError:
+            pass
+    for token in tokens:
+        BlacklistedToken.objects.get_or_create(token=token)
 
 
 def password_validation(password):
@@ -96,6 +134,8 @@ class UserSerializer(serializers.HyperlinkedModelSerializer):
             "groups",
             "user_permissions",
         ]
+        # A credential: set through the api, never read back from it
+        extra_kwargs = {"api_key": {"write_only": True}}
 
     def get_history(self, obj):
         return reverse(
@@ -112,6 +152,49 @@ class UserSerializer(serializers.HyperlinkedModelSerializer):
             else:
                 rep["password"] = None
         return rep
+
+    def validate(self, attrs):
+        """
+        Nobody hands out what they do not hold. A superuser may do anything;
+        anyone else who administers users cannot touch a superuser account nor
+        make one, only a staff member makes another one, and groups and
+        permissions can only be added by someone who holds them.
+        """
+        attrs = super().validate(attrs)
+        request = self.context.get("request")
+        actor = getattr(request, "user", None)
+        if actor is not None and actor.is_superuser:
+            return attrs
+
+        if self.instance is not None and self.instance.is_superuser:
+            raise PermissionDenied("Only a superuser can edit a superuser.")
+
+        errors = {}
+        is_staff = getattr(actor, "is_staff", False)
+        for flag, allowed in (("is_superuser", False), ("is_staff", is_staff)):
+            already = self.instance is not None and getattr(self.instance, flag)
+            if attrs.get(flag) and not already and not allowed:
+                errors[flag] = "You cannot grant what you do not hold."
+
+        if "groups" in attrs:
+            current = set(self.instance.groups.all()) if self.instance else set()
+            held = set(actor.groups.all()) if actor is not None else set()
+            added = set(attrs["groups"]) - current
+            if not added <= held:
+                errors["groups"] = "You can only add groups you belong to."
+
+        if "user_permissions" in attrs:
+            current = (
+                set(self.instance.user_permissions.all()) if self.instance else set()
+            )
+            held = actor.get_all_permissions() if actor is not None else set()
+            added = set(attrs["user_permissions"]) - current
+            if not permission_names(added) <= held:
+                errors["user_permissions"] = "You can only add permissions you hold."
+
+        if errors:
+            raise ValidationError(errors)
+        return attrs
 
     def create(self, validated_data):
         groups_data = validated_data.pop("groups", None)
@@ -155,6 +238,10 @@ class UserSerializer(serializers.HyperlinkedModelSerializer):
             instance.groups.set(groups_data)
 
         instance.save()
+
+        # A new password or a closed account ends the sessions that are open
+        if password or not instance.is_active:
+            revoke_tokens(instance, self.context.get("request"))
         return instance
 
 
@@ -200,6 +287,7 @@ class UserProfileSerializer(AuditSerializerMixin):
             "is_superuser",
             "date_joined",
             "last_login",
+            "priority",
             "groups",
             "user_permissions",
         ]
@@ -236,6 +324,8 @@ class UserProfileSerializer(AuditSerializerMixin):
             else:
                 setattr(instance, attr, value)
         instance.save()
+        if "new_password1" in validated_data:
+            revoke_tokens(instance, self.context.get("request"))
         return instance
 
 
