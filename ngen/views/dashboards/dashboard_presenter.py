@@ -4,13 +4,13 @@ Dashboard Presenter
 
 from datetime import datetime, timedelta
 
-from django.db.models import Count, Q
+from django.db.models import Count, Prefetch, Q
 from django.utils import timezone
 
 from ngen.models.administration import Feed
 from ngen.models.auth import User
 from ngen.models.case import Case, Event
-from ngen.models.constituency import NetworkEntity
+from ngen.models.constituency import Network, NetworkEntity
 
 
 class DashboardPresenter:
@@ -199,12 +199,18 @@ class NetworkAdminDashboardPresenter(DashboardPresenter):
 
     def get_network_entities(self):
         """
-        Get Network Entities with their networks prefetched.
+        Get the Network Entities of the user with only their networks
+        prefetched: an entity may also hold networks of other contacts.
         """
         if not self.network_entities:
+            user = self.get_current_user()
+            # distinct: a network with two contacts of the user is joined twice
+            own_networks = Network.objects.filter(contacts__users=user).distinct()
             self.network_entities = (
-                NetworkEntity.objects.prefetch_related("networks")
-                .filter(networks__contacts__users=self.get_current_user())
+                NetworkEntity.objects.prefetch_related(
+                    Prefetch("networks", queryset=own_networks)
+                )
+                .filter(networks__contacts__users=user)
                 .distinct()
             )
 

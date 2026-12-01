@@ -127,9 +127,10 @@ class NetworkAdminTestCase(APITestCase):
         cls.other_evidence = cls.create_evidence(cls.other_event, "other")
 
     @classmethod
-    def create_event(cls, address):
+    def create_event(cls, address=None, domain=None):
         return Event.objects.create(
             cidr=address,
+            domain=domain,
             taxonomy=Taxonomy.objects.get(slug="copyright"),
             feed=Feed.objects.get(slug="csirtamericas"),
             tlp=Tlp.objects.get(slug="green"),
@@ -275,6 +276,75 @@ class NetworkAdminTestCase(APITestCase):
         response = self.client.get(self.url("case/"), {"search": "mixed"})
         self.assertEqual(response.data["count"], 1)
 
+    def test_the_cidr_filter_does_not_match_the_addresses_of_other_networks(self):
+        # The address filters of a case go through its events: a hit on the
+        # foreign address of the mixed case would confirm an address they
+        # must not see
+        response = self.client.get(self.url("case/"), {"event_cidr": "192.168.1.1/32"})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 0)
+        response = self.client.get(self.url("case/"), {"event_cidr": "10.10.1.0/24"})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            {c["uuid"] for c in response.data["results"]},
+            {str(self.own_case.uuid), str(self.mixed_case.uuid)},
+        )
+
+    def test_the_domain_filter_does_not_match_the_domains_of_other_networks(self):
+        other_domain_network = Network.objects.create(
+            domain="other.test", network_entity=self.other_entity
+        )
+        other_domain_network.contacts.add(self.other_contact)
+        own_domain_network = Network.objects.create(
+            domain="own.test", network_entity=self.entity
+        )
+        own_domain_network.contacts.add(self.contact)
+        foreign = self.create_event(domain="www.other.test")
+        foreign.refresh_from_db()
+        self.assertEqual(foreign.network, other_domain_network)
+        theirs = self.create_event(domain="www.own.test")
+        theirs.refresh_from_db()
+        self.assertEqual(theirs.network, own_domain_network)
+        shared = self.create_case(
+            "shared domains", self.mixed_case.state, [theirs, foreign]
+        )
+
+        response = self.client.get(self.url("case/"), {"event_domain": "other.test"})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 0)
+        response = self.client.get(self.url("case/"), {"event_domain": "own.test"})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [c["uuid"] for c in response.data["results"]], [str(shared.uuid)]
+        )
+
+    def test_an_entity_shows_only_their_networks(self):
+        # An entity may hold a network of theirs and one of another contact
+        foreign_network = Network.objects.create(
+            cidr="172.16.0.0/16", network_entity=self.entity
+        )
+        foreign_network.contacts.add(self.other_contact)
+
+        response = self.client.get(self.url(f"networkentity/{self.entity.id}/"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            response.data["networks"],
+            [f"http://testserver{NETWORK_ADMIN}network/{self.network.id}/"],
+        )
+
+        # Nor can the filters tie the foreign network to the entity
+        for param in ("networks", "network_id"):
+            with self.subTest(param=param):
+                response = self.client.get(
+                    self.url("networkentity/"), {param: foreign_network.id}
+                )
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                self.assertEqual(response.data["count"], 0)
+                response = self.client.get(
+                    self.url("networkentity/"), {param: self.network.id}
+                )
+                self.assertEqual(response.data["count"], 1)
+
     def test_a_shared_case_shows_only_their_events(self):
         response = self.client.get(self.url(f"case/{self.mixed_case.id}/"))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
@@ -392,6 +462,25 @@ class NetworkAdminTestCase(APITestCase):
         self.assertEqual(
             [e["name"] for e in entities.data["network_entities"]], [self.entity.name]
         )
+
+    def test_dashboard_lists_only_their_networks_of_a_shared_entity(self):
+        # An entity may hold a network of theirs and one of another contact:
+        # only the former belongs in the response
+        foreign_network = Network.objects.create(
+            cidr="172.16.0.0/16", network_entity=self.entity
+        )
+        foreign_network.contacts.add(self.other_contact)
+        foreign_event = self.create_event("172.16.1.1")
+
+        entities = self.dashboard(self.client, "network_entities")
+        self.assertEqual(entities.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(entities.data["network_entities"]), 1)
+        entity = entities.data["network_entities"][0]
+        self.assertEqual(
+            entity["networks"],
+            [f"http://testserver/api/network/{self.network.id}/"],
+        )
+        self.assertNotIn(str(foreign_event.uuid), {e["uuid"] for e in entity["events"]})
 
     def test_dashboard_is_not_scoped_for_a_user_who_can_list_every_event(self):
         analyst = User.objects.create_user(

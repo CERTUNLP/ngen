@@ -8,7 +8,13 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from ngen import models, serializers
-from ngen.filters import EventFilter, CaseFilter, CaseTemplateFilter, NgenSearchFilter
+from ngen.filters import (
+    EventFilter,
+    CaseFilter,
+    CaseTemplateFilter,
+    NetworkAdminCaseFilter,
+    NgenSearchFilter,
+)
 from ngen.tasks import create_cases_for_matching_events
 from ngen.tasks import retest_event_kintun
 from ngen.views.communication_channel import BaseCommunicationChannelsViewSet
@@ -370,6 +376,7 @@ class NetworkAdminCaseViewSet(CaseViewSet):
     # Not by the addresses of the events: in a case shared with another
     # network a hit would reveal an address that is not theirs
     search_fields = ["name", "uuid"]
+    filterset_class = NetworkAdminCaseFilter
     permission_classes = [CustomMethodApiViewPermission]
     required_permissions = {
         "GET": ["ngen.view_case_network_admin"],

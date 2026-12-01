@@ -280,6 +280,37 @@ class CaseFilter(BaseFilter):
         }
 
 
+class NetworkAdminCaseFilter(CaseFilter):
+    """
+    CaseFilter for a network admin: the address filters only match the
+    events of their own networks. In a case shared with another network a
+    hit on a foreign address would confirm an address they must not see.
+    Both conditions go in one filter() call so they apply to the same event.
+    """
+
+    def filter_by_own_events(self, queryset, **lookup):
+        """
+        Filter by the events of the networks of the user only.
+        """
+        return queryset.filter(
+            events__network__contacts__users=self.request.user, **lookup
+        )
+
+    def filter_by_cidr(self, queryset, name, value):
+        """
+        Filter by cidr, among the events of the user.
+        """
+        return self.filter_by_own_events(
+            queryset, events__cidr__net_contained_or_equal=value
+        )
+
+    def filter_by_domain(self, queryset, name, value):
+        """
+        Filter by domain or subdomains, among the events of the user.
+        """
+        return self.filter_by_own_events(queryset, events__domain__endswith=value)
+
+
 class FeedFilter(BaseFilter):
     """
     Feed model filter.
@@ -547,6 +578,26 @@ class NetworkEntityFilter(BaseFilter):
             "active": ["exact"],
             "networks": ["exact"],
         }
+
+
+class NetworkAdminNetworkEntityFilter(NetworkEntityFilter):
+    """
+    NetworkEntityFilter for a network admin: filtering by network only
+    matches the networks of the user, so that the id of a network of
+    another contact cannot be tied to one of their entities.
+    """
+
+    networks = django_filters.NumberFilter(method="filter_by_own_network")
+    network_id = django_filters.NumberFilter(method="filter_by_own_network")
+
+    def filter_by_own_network(self, queryset, name, value):
+        """
+        Filter by a network of the user. Both conditions go in one filter()
+        call so they apply to the same network.
+        """
+        return queryset.filter(
+            networks__id=value, networks__contacts__users=self.request.user
+        )
 
 
 class AnalyzerFilter(BaseFilter):
