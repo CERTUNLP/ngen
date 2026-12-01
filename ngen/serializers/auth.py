@@ -6,16 +6,11 @@ from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.reverse import reverse
 from rest_framework.validators import UniqueValidator
-from rest_framework_simplejwt.exceptions import (
-    AuthenticationFailed,
-    InvalidToken,
-    TokenError,
-)
+from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
 from rest_framework_simplejwt.serializers import (
     TokenObtainPairSerializer,
     TokenRefreshSerializer,
 )
-from rest_framework_simplejwt.settings import api_settings
 from rest_framework_simplejwt.token_blacklist.models import (
     BlacklistedToken,
     OutstandingToken,
@@ -182,7 +177,9 @@ class UserSerializer(serializers.HyperlinkedModelSerializer):
         Nobody hands out what they do not hold. A superuser may do anything;
         anyone else who administers users cannot touch a superuser account nor
         make one, only a staff member makes another one, and groups and
-        permissions can only be added by someone who holds them.
+        permissions can only be added by someone who holds them. Nor is a
+        user who holds something the actor does not edited at all: taking it
+        away and then setting their password would hand the account over.
         """
         attrs = super().validate(attrs)
         request = self.context.get("request")
@@ -192,6 +189,14 @@ class UserSerializer(serializers.HyperlinkedModelSerializer):
 
         if self.instance is not None and self.instance.is_superuser:
             raise PermissionDenied("Only a superuser can edit a superuser.")
+        if (
+            self.instance is not None
+            and self.instance != actor
+            and not self.within_reach(self.instance, actor)
+        ):
+            raise PermissionDenied(
+                "You cannot edit a user with privileges you do not hold."
+            )
 
         errors = {}
         is_staff = getattr(actor, "is_staff", False)
@@ -215,17 +220,6 @@ class UserSerializer(serializers.HyperlinkedModelSerializer):
             added = set(attrs["user_permissions"]) - current
             if not permission_names(added) <= held:
                 errors["user_permissions"] = "You can only add permissions you hold."
-
-        # A credential of somebody else hands their account over: it is only
-        # set for someone who holds nothing the actor does not
-        credentials = [f for f in ("password", "api_key") if f in attrs]
-        if credentials and self.instance is not None and self.instance != actor:
-            if not self.within_reach(self.instance, actor):
-                for field in credentials:
-                    errors[field] = (
-                        "You cannot set the credentials of a user with "
-                        "privileges you do not hold."
-                    )
 
         if errors:
             raise ValidationError(errors)
@@ -463,36 +457,17 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
 
 class SessionTokenRefreshSerializer(TokenRefreshSerializer):
     """
-    The renewal of simplejwt, with the access token minted after the
-    rotation of the refresh token: that way it names, in its sid claim, the
-    session that is live from now on and not the one that was just rotated.
+    The renewal of simplejwt, with the access token minted again after the
+    rotation of the refresh token: that way its sid claim names the session
+    that is live from now on, not the one that was just rotated.
     """
 
     token_class = SessionRefreshToken
 
     def validate(self, attrs):
-        refresh = self.token_class(attrs["refresh"])
-
-        user_id = refresh.payload.get(api_settings.USER_ID_CLAIM, None)
-        if user_id and (
-            user := User.objects.get(**{api_settings.USER_ID_FIELD: user_id})
-        ):
-            if not api_settings.USER_AUTHENTICATION_RULE(user):
-                raise AuthenticationFailed(
-                    self.error_messages["no_active_account"], "no_active_account"
-                )
-
-        if api_settings.ROTATE_REFRESH_TOKENS:
-            if api_settings.BLACKLIST_AFTER_ROTATION:
-                refresh.blacklist()
-            refresh.set_jti()
-            refresh.set_exp()
-            refresh.set_iat()
-            refresh.outstand()
-
-        data = {"access": str(refresh.access_token)}
-        if api_settings.ROTATE_REFRESH_TOKENS:
-            data["refresh"] = str(refresh)
+        data = super().validate(attrs)
+        if "refresh" in data:
+            data["access"] = str(self.token_class(data["refresh"]).access_token)
         return data
 
 

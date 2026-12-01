@@ -1,4 +1,5 @@
 import re
+from urllib.parse import urlsplit, urlunsplit
 
 import magic
 from constance import settings, config
@@ -6,9 +7,32 @@ from django.utils.text import slugify
 
 from project import settings as project_settings
 
-# user:password@ inside a connection url
-URL_CREDENTIALS = re.compile(r"(?<=://)([^/@:]*):([^/@]*)@")
+# A url inside a value, which may be a list of them
+URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s,;]+")
 SECRET_KEYS = ("password", "secret", "token", "apikey", "api_key")
+
+
+def mask_url_credentials(url):
+    """
+    The url with its password, if it has one, masked. Parsed as a url rather
+    than matched, so a password with an "@" in it is masked whole.
+    """
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    if parts.password is None:
+        return url
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    netloc = f"{parts.username or ''}:******@{host}"
+    try:
+        if parts.port is not None:
+            netloc += f":{parts.port}"
+    except ValueError:
+        pass
+    return urlunsplit(parts._replace(netloc=netloc))
 
 
 def mask_secrets(value):
@@ -17,7 +41,7 @@ def mask_secrets(value):
     a connection url or dict may carry a password: it is shown masked.
     """
     if isinstance(value, str):
-        return URL_CREDENTIALS.sub(r"\1:******@", value)
+        return URL.sub(lambda match: mask_url_credentials(match.group(0)), value)
     if isinstance(value, dict):
         return {
             key: (

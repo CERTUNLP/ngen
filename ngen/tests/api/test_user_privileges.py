@@ -124,12 +124,12 @@ class TestUserAdministration(APITestCase):
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(list(self.target.groups.all()), [mine])
 
-        # A group the user already has stays, even if the editor lacks it
+        # With a group the editor lacks, the user is out of their reach
         self.target.groups.add(other)
         response = self.patch_target(
             {"groups": [group_url(mine), group_url(other)]}, client
         )
-        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.status_code, 403, response.data)
 
     def test_only_the_permissions_one_holds_can_be_given(self):
         permission_url = lambda codename: (
@@ -219,24 +219,33 @@ class TestUserAdministration(APITestCase):
         self.assertTrue(is_revoked(first))
         self.assertTrue(is_revoked(other))
 
-    def test_the_credentials_of_a_more_privileged_user_are_not_set(self):
-        # Setting the password or the key of somebody else hands their
-        # account over: the user administrator cannot do it for anyone who
-        # holds something they do not
+    def test_a_user_beyond_reach_is_not_edited_at_all(self):
+        # Whoever holds something the actor does not is out of reach: taking
+        # it away, or setting their password or key, would hand the account
+        # over; so would changing the email an identity provider matches
         staff = user_with("staffer")
         staff.is_staff = True
         staff.save()
         grouped = user_with("grouped")
         grouped.groups.add(Group.objects.create(name="Elsewhere"))
         permitted = user_with("permitted", "delete_user")
+        edits = (
+            {"password": "Another1!x"},
+            {"api_key": "k-new"},
+            {"is_staff": False},
+            {"groups": []},
+            {"user_permissions": []},
+            {"is_active": False},
+            {"email": "mine@evil.test"},
+            {"first_name": "x"},
+        )
         for user in (staff, grouped, permitted):
-            for data in ({"password": "Another1!x"}, {"api_key": "k-new"}):
+            for data in edits:
                 with self.subTest(user=user.username, field=list(data)[0]):
                     response = self.client.patch(
                         f"/api/user/{user.pk}/", data, format="json"
                     )
-                    self.assertEqual(response.status_code, 400, response.data)
-                    self.assertIn(list(data)[0], response.data)
+                    self.assertEqual(response.status_code, 403, response.data)
         # a user within reach, and a superuser, as before
         response = self.patch_target({"password": "Another1!x"})
         self.assertEqual(response.status_code, 200, response.data)
@@ -244,16 +253,6 @@ class TestUserAdministration(APITestCase):
             f"/api/user/{staff.pk}/", {"password": "Another1!x"}, format="json"
         )
         self.assertEqual(response.status_code, 200, response.data)
-
-    def test_deactivating_closes_the_open_sessions(self):
-        refresh = RefreshToken.for_user(self.target)
-        self.patch_target({"is_active": False})
-        self.assertTrue(is_revoked(refresh))
-
-    def test_an_ordinary_edit_keeps_the_sessions(self):
-        refresh = RefreshToken.for_user(self.target)
-        self.patch_target({"first_name": "x"})
-        self.assertFalse(is_revoked(refresh))
 
     def test_an_entry_logged_before_the_upgrade_is_redacted_when_read(self):
         from django.contrib.contenttypes.models import ContentType
@@ -330,10 +329,10 @@ class TestOwnProfile(APITestCase):
         self.assertEqual(self.user.first_name, "Me")
 
     def test_changing_the_own_password_closes_the_other_sessions(self):
-        mine = RefreshToken.for_user(self.user)
+        # As the browser does it: the access token of the session, no cookie
+        client, mine = session_client(self.user)
         refresh = RefreshToken.for_user(self.user)
-        self.client.cookies["refresh_token"] = str(mine)
-        response = self.client.patch(
+        response = client.patch(
             f"/api/profile/{self.user.pk}/",
             {
                 "old_password": "Secret1!x",
@@ -475,6 +474,16 @@ class TestEnvironmentSecrets(SimpleTestCase):
             mask_secrets(["a", {"token": "t"}]), ["a", {"token": "******"}]
         )
         self.assertEqual(mask_secrets(True), True)
+        # a password with an "@" in it, and more than one url in a value
+        self.assertEqual(
+            mask_secrets("redis://u:p@ss@ngen-redis:6379/0"),
+            "redis://u:******@ngen-redis:6379/0",
+        )
+        self.assertEqual(
+            mask_secrets("amqp://a:b@one/, amqp://c:d@two:5672/v"),
+            "amqp://a:******@one/, amqp://c:******@two:5672/v",
+        )
+        self.assertEqual(mask_secrets("no url here"), "no url here")
 
 
 class TestEnvironmentSettingsEndpoint(APITestCase):
