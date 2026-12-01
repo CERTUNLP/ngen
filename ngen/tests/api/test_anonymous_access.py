@@ -160,3 +160,47 @@ class TestCommentsAreGone(TestCase):
             self.assertNotIn(
                 "comments", [field.name for field in model._meta.get_fields()]
             )
+
+    def test_the_migration_drops_populated_comment_tables(self):
+        # An installation that had the module: tables with rows, the
+        # migration records and the content types of the app
+        from django.apps import apps
+        from django.contrib.contenttypes.models import ContentType
+        from django.db import connection
+
+        from ngen.migrations import __name__ as migrations_package
+
+        migration = __import__(
+            f"{migrations_package}.0040_remove_comments", fromlist=["x"]
+        )
+        with connection.cursor() as cursor:
+            cursor.execute(
+                'CREATE TABLE "comment_comment" (id serial PRIMARY KEY, content text)'
+            )
+            cursor.execute(
+                'CREATE TABLE "comment_flag" (id serial PRIMARY KEY, '
+                'comment_id integer REFERENCES "comment_comment"(id))'
+            )
+            cursor.execute("INSERT INTO \"comment_comment\" (content) VALUES ('hi')")
+            cursor.execute('INSERT INTO "comment_flag" (comment_id) VALUES (1)')
+            cursor.execute(
+                "INSERT INTO django_migrations (app, name, applied) "
+                "VALUES ('comment', '0001_initial', now())"
+            )
+        ContentType.objects.create(app_label="comment", model="comment")
+        tables_before = connection.introspection.table_names()
+        self.assertIn("comment_comment", tables_before)
+
+        migration.drop_comment_tables(apps, SimpleNamespace(connection=connection))
+
+        tables = connection.introspection.table_names()
+        for table in migration.COMMENT_TABLES:
+            self.assertNotIn(table, tables)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT count(*) FROM django_migrations WHERE app = 'comment'"
+            )
+            self.assertEqual(cursor.fetchone()[0], 0)
+        self.assertFalse(ContentType.objects.filter(app_label="comment").exists())
+        # the rest is untouched
+        self.assertIn("user", tables)
