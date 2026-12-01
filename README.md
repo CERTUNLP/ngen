@@ -102,7 +102,7 @@ Important environment variables:
 - VITE_APP_API_PATH: The path of the API Django site. Default is `/api`.
 
 - NGEN_MEDIA_URL_MAX_AGE: Seconds a download link of an evidence file stays valid. Default is 3600 (one hour).
-- NGEN_MEDIA_X_ACCEL_REDIRECT: Let nginx send the evidence and email attachment files (X-Accel-Redirect) after the API has checked the request, instead of streaming them through Django. Needs the nginx configuration of the frontend image of the same release. Default is False.
+- NGEN_MEDIA_X_ACCEL_REDIRECT: Let nginx send the evidence and email attachment files (X-Accel-Redirect) after the API has checked the request, instead of streaming them through Django. Needs the nginx configuration of the frontend image of the same release, and nginx has to see the media files the API writes: the same volume mounted on both, as `docker-compose.override.yml` does. Default is False.
 
 - EMAIL_HOST: The host to use for sending email.
 - EMAIL_PORT: The port to use for the SMTP server. 

@@ -1,4 +1,10 @@
 services:
+  # nginx answers the downloads of evidence and attachments with the files
+  # the api wrote, so it mounts the same media volume as the api
+  ngen-frontend:
+    volumes:
+      - django_mediafiles:/app/mediafiles
+
   ngen-django:
     volumes:
       - django_mediafiles:/code/mediafiles
