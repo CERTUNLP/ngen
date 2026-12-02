@@ -208,9 +208,11 @@ class NetworkAdminEventSerializer(EventSerializer):
     network = serializers.HyperlinkedRelatedField(
         read_only=True, view_name="networkadminnetwork-detail"
     )
-    parent = serializers.HyperlinkedRelatedField(
-        read_only=True, view_name="networkadminevent-detail"
-    )
+    # A merge may cross networks: the parent or a child of a visible event can
+    # belong to the network of another contact, and a link to it would only
+    # tell its identifier and answer 404. Only the ones they can read are told
+    parent = serializers.SerializerMethodField()
+    children = serializers.SerializerMethodField()
 
     class Meta(EventSerializer.Meta):
         fields = [
@@ -221,6 +223,22 @@ class NetworkAdminEventSerializer(EventSerializer):
         extra_kwargs = {
             "url": {"view_name": "networkadminevent-detail"},
         }
+
+    def own_events(self, queryset):
+        return queryset.filter(
+            network__contacts__users=self.context["request"].user
+        ).distinct()
+
+    def get_parent(self, obj):
+        if obj.parent_id is None:
+            return None
+        parent = self.own_events(models.Event.objects.filter(pk=obj.parent_id)).first()
+        return network_admin_detail_link(parent, self.context["request"])
+
+    def get_children(self, obj):
+        return network_admin_detail_links(
+            self.own_events(obj.children.all()), self.context["request"]
+        )
 
 
 class EventSerializerReduced(
@@ -411,12 +429,11 @@ class NetworkAdminCaseSerializer(CaseSerializer):
     # built for every event of the case
     events = serializers.SerializerMethodField()
     evidence_events = serializers.SerializerMethodField()
-    children = serializers.HyperlinkedRelatedField(
-        many=True, read_only=True, view_name="networkadmincase-detail"
-    )
-    parent = serializers.HyperlinkedRelatedField(
-        read_only=True, view_name="networkadmincase-detail"
-    )
+    # Same for the cases merged with this one: only those with an event of
+    # theirs can be read, the others would be identifiers of cases they must
+    # not know about
+    children = serializers.SerializerMethodField()
+    parent = serializers.SerializerMethodField()
 
     class Meta(CaseSerializer.Meta):
         fields = [
@@ -432,6 +449,22 @@ class NetworkAdminCaseSerializer(CaseSerializer):
         return case.events.filter(
             network__contacts__users=self.context["request"].user
         ).distinct()
+
+    def own_cases(self, queryset):
+        return queryset.filter(
+            events__network__contacts__users=self.context["request"].user
+        ).distinct()
+
+    def get_parent(self, obj):
+        if obj.parent_id is None:
+            return None
+        parent = self.own_cases(models.Case.objects.filter(pk=obj.parent_id)).first()
+        return network_admin_detail_link(parent, self.context["request"])
+
+    def get_children(self, obj):
+        return network_admin_detail_links(
+            self.own_cases(obj.children.all()), self.context["request"]
+        )
 
     def get_events(self, obj):
         return network_admin_detail_links(self.own_events(obj), self.context["request"])

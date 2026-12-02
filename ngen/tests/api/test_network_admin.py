@@ -268,6 +268,52 @@ class NetworkAdminTestCase(APITestCase):
             response.data["parent"],
             f"http://testserver{NETWORK_ADMIN}case/{self.own_case.id}/",
         )
+        response = self.client.get(self.url(f"case/{self.own_case.id}/"))
+        self.assertEqual(
+            response.data["children"],
+            [f"http://testserver{NETWORK_ADMIN}case/{self.mixed_case.id}/"],
+        )
+
+    def test_cases_merged_across_networks_are_not_told(self):
+        # A merge may cross networks: the parent of a visible case may hold
+        # only events of another network, and so may a child
+        Case.objects.filter(pk=self.mixed_case.pk).update(parent=self.other_case)
+        response = self.client.get(self.url(f"case/{self.mixed_case.id}/"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIsNone(response.data["parent"])
+
+        Case.objects.filter(pk=self.mixed_case.pk).update(parent=None)
+        Case.objects.filter(pk__in=[self.mixed_case.pk, self.other_case.pk]).update(
+            parent=self.own_case
+        )
+        response = self.client.get(self.url(f"case/{self.own_case.id}/"))
+        self.assertEqual(
+            response.data["children"],
+            [f"http://testserver{NETWORK_ADMIN}case/{self.mixed_case.id}/"],
+        )
+        self.assertNotIn(f"case/{self.other_case.id}/", str(response.data))
+
+    def test_events_merged_across_networks_are_not_told(self):
+        own, own_2, own_3 = self.own_events
+        Event.objects.filter(pk=own.pk).update(parent=self.other_event)
+        response = self.client.get(self.url(f"event/{own.id}/"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIsNone(response.data["parent"])
+
+        Event.objects.filter(pk=own.pk).update(parent=None)
+        Event.objects.filter(pk__in=[own_2.pk, self.other_event_2.pk]).update(
+            parent=own
+        )
+        response = self.client.get(self.url(f"event/{own.id}/"))
+        self.assertEqual(
+            response.data["children"],
+            [f"http://testserver{NETWORK_ADMIN}event/{own_2.id}/"],
+        )
+        self.assertNotIn(f"event/{self.other_event_2.id}/", str(response.data))
+        response = self.client.get(self.url(f"event/{own_2.id}/"))
+        self.assertEqual(
+            response.data["parent"], f"http://testserver{NETWORK_ADMIN}event/{own.id}/"
+        )
 
     def test_search_does_not_match_the_addresses_of_other_networks(self):
         response = self.client.get(self.url("case/"), {"search": "192.168.1.1"})
@@ -318,6 +364,35 @@ class NetworkAdminTestCase(APITestCase):
             [c["uuid"] for c in response.data["results"]], [str(shared.uuid)]
         )
 
+    def test_combined_address_filters_match_the_same_scope(self):
+        # Each parameter is its own join on the events; both are scoped to
+        # the events of their networks, so a foreign address can be confirmed
+        # through neither, alone or combined with a hit on an own address
+        other_domain_network = Network.objects.create(
+            domain="other.test", network_entity=self.other_entity
+        )
+        other_domain_network.contacts.add(self.other_contact)
+        foreign = self.create_event(domain="www.other.test")
+        shared = self.create_case(
+            "cidr and domain", self.mixed_case.state, [self.own_events[2], foreign]
+        )
+        self.assertEqual(self.own_events[2].case_id, shared.id)
+
+        response = self.client.get(
+            self.url("case/"),
+            {"event_cidr": "10.10.1.0/24", "event_domain": "other.test"},
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 0)
+        # The administrator does see it with the same two parameters
+        response = self.client_for("ngen", "ngen").get(
+            reverse("case-list"),
+            {"event_cidr": "10.10.1.0/24", "event_domain": "other.test"},
+        )
+        self.assertEqual(
+            [c["uuid"] for c in response.data["results"]], [str(shared.uuid)]
+        )
+
     def test_an_entity_shows_only_their_networks(self):
         # An entity may hold a network of theirs and one of another contact
         foreign_network = Network.objects.create(
@@ -344,6 +419,19 @@ class NetworkAdminTestCase(APITestCase):
                     self.url("networkentity/"), {param: self.network.id}
                 )
                 self.assertEqual(response.data["count"], 1)
+        # Nor combined: one parameter with their network and the other with
+        # the foreign one is two joins, each scoped to their networks
+        response = self.client.get(
+            self.url("networkentity/"),
+            {"networks": self.network.id, "network_id": foreign_network.id},
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 0)
+        response = self.client_for("ngen", "ngen").get(
+            reverse("networkentity-list"),
+            {"networks": self.network.id, "network_id": foreign_network.id},
+        )
+        self.assertEqual(response.data["count"], 1)
 
     def test_the_communication_channels_are_not_reachable(self):
         # A channel names the reporter and the internal addresses that the
