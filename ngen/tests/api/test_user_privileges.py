@@ -484,6 +484,15 @@ class TestEnvironmentSecrets(SimpleTestCase):
             "amqp://a:******@one/, amqp://c:******@two:5672/v",
         )
         self.assertEqual(mask_secrets("no url here"), "no url here")
+        # "," and ";" in a password, and after a list separator
+        self.assertEqual(
+            mask_secrets("redis://u:p,s;s@ngen-redis:6379/0"),
+            "redis://u:******@ngen-redis:6379/0",
+        )
+        self.assertEqual(
+            mask_secrets("redis://one:6379/0;redis://u:p,w@two:6379/0"),
+            "redis://one:6379/0;redis://u:******@two:6379/0",
+        )
 
 
 class TestEnvironmentSettingsEndpoint(APITestCase):
