@@ -274,3 +274,49 @@ class TestContactNetworksPermissionGrant(APITestCaseWithLogin):
         self.assertTrue(user.user_permissions.filter(pk=lookup.pk).exists())
         analist = Group.objects.get(name="Analist")
         self.assertTrue(analist.permissions.filter(pk=lookup.pk).exists())
+
+    def test_migration_grants_it_to_users_that_see_both_through_a_mix(self):
+        lookup = Permission.objects.get(codename="view_contact_networks")
+
+        def ngen_perm(codename):
+            return Permission.objects.get(
+                codename=codename, content_type__app_label="ngen"
+            )
+
+        def user_in(username, group, *codenames):
+            user = models.User.objects.create_user(
+                username, f"{username}@example.com", "x"
+            )
+            user.groups.add(group)
+            user.user_permissions.set([ngen_perm(c) for c in codenames])
+            return user
+
+        contacts = Group.objects.create(name="contacts")
+        contacts.permissions.set([ngen_perm("view_contact")])
+        networks = Group.objects.create(name="networks")
+        networks.permissions.set([ngen_perm("view_network")])
+        both = Group.objects.create(name="both")
+        both.permissions.set([ngen_perm("view_contact"), ngen_perm("view_network")])
+        # one permission from the group, the other one directly
+        mixed = user_in("mixed", networks, "view_contact")
+        # one group for each of the two
+        two_groups = user_in("two_groups", contacts)
+        two_groups.groups.add(networks)
+        # covered by the group, so not granted directly as well
+        grouped = user_in("grouped", both)
+        # sees the contacts twice and the networks never
+        contacts_only = user_in("contacts_only", contacts, "view_contact")
+
+        migration = import_module("ngen.migrations.0043_contact_networks_permission")
+        migration.grant_to_contact_viewers(apps, None)
+
+        self.assertTrue(mixed.user_permissions.filter(pk=lookup.pk).exists())
+        self.assertTrue(two_groups.user_permissions.filter(pk=lookup.pk).exists())
+        self.assertTrue(both.permissions.filter(pk=lookup.pk).exists())
+        self.assertFalse(grouped.user_permissions.filter(pk=lookup.pk).exists())
+        self.assertFalse(contacts_only.user_permissions.filter(pk=lookup.pk).exists())
+        for group in (contacts, networks):
+            self.assertFalse(group.permissions.filter(pk=lookup.pk).exists())
+        for user in (mixed, two_groups, grouped):
+            self.assertTrue(user.has_perm("ngen.view_contact_networks"), user)
+        self.assertFalse(contacts_only.has_perm("ngen.view_contact_networks"))

@@ -5,6 +5,7 @@
 # merge migration.
 
 from django.db import migrations
+from django.db.models import Q
 
 
 def grant_to_contact_viewers(apps, schema_editor):
@@ -27,27 +28,39 @@ def grant_to_contact_viewers(apps, schema_editor):
         content_type=content_type,
         defaults={"name": "Can look up a contact and its active networks by email"},
     )
-    for holders, through in (
-        (Group.objects, "permissions"),
-        (User.objects, "user_permissions"),
-    ):
-        viewers = (
-            holders.filter(
-                **{
-                    f"{through}__codename": "view_contact",
-                    f"{through}__content_type__app_label": "ngen",
-                }
-            )
-            .filter(
-                **{
-                    f"{through}__codename": "view_network",
-                    f"{through}__content_type__app_label": "ngen",
-                }
-            )
-            .distinct()
+
+    def holds(through, codename):
+        return Q(
+            **{
+                f"{through}__codename": codename,
+                f"{through}__content_type__app_label": "ngen",
+            }
         )
-        for holder in viewers:
-            getattr(holder, through).add(lookup)
+
+    groups = (
+        Group.objects.filter(holds("permissions", "view_contact"))
+        .filter(holds("permissions", "view_network"))
+        .distinct()
+    )
+    for group in groups:
+        group.permissions.add(lookup)
+
+    # A user may hold one of the two directly and the other through a group:
+    # whoever sees both, one way or the other, and is not already covered by
+    # a group granted above, is granted directly
+    def sees(codename):
+        return holds("user_permissions", codename) | holds(
+            "groups__permissions", codename
+        )
+
+    users = (
+        User.objects.filter(sees("view_contact"))
+        .filter(sees("view_network"))
+        .exclude(groups__permissions=lookup)
+        .distinct()
+    )
+    for user in users:
+        user.user_permissions.add(lookup)
 
 
 class Migration(migrations.Migration):
