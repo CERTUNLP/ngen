@@ -103,6 +103,7 @@ Important environment variables:
 
 - Evidence and email attachments are served by the API (`/api/media/`) to whoever may read them, or through a signed link that expires. This needs the nginx of the frontend image of the same release: the previous one served `/api/media/` directly from disk, to anyone, and would keep doing so in front of a newer API. Upgrade both images together.
 - NGEN_MEDIA_URL_MAX_AGE: Seconds a download link of an evidence file stays valid. Default is 3600 (one hour).
+- The evidence and attachment files live in the `django_mediafiles` volume that `docker-compose.override.yml` mounts on the API, the workers and nginx. An installation that ran without the override (or from before it, June 2026) kept them in `docker/data_media`; copy them into the volume once, with the stack up: `docker compose cp data_media/. ngen-django:/code/mediafiles/`.
 - NGEN_MEDIA_X_ACCEL_REDIRECT: Let nginx send the evidence and email attachment files (X-Accel-Redirect) after the API has checked the request, instead of streaming them through Django. Needs the nginx configuration of the frontend image of the same release, and nginx has to see the media files the API writes: the same volume mounted on both, as `docker-compose.override.yml` does. Default is False.
 
 - EMAIL_HOST: The host to use for sending email.
