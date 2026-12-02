@@ -41,15 +41,21 @@ class AuditSerializer(AuditSerializerMixin):
         data = super().to_representation(obj)
         hidden = AUDIT_HIDDEN_FIELDS.get(self.get_content_type_model(obj), [])
         if hidden and data.get("changes"):
-            try:
-                changes = json.loads(data["changes"])
-            except (TypeError, ValueError):
-                return data
+            # a json string from the TextField of auditlog 2, a dict from the
+            # JSONField of auditlog 3
+            changes = data["changes"]
+            if isinstance(changes, str):
+                try:
+                    changes = json.loads(changes)
+                except ValueError:
+                    return data
             if isinstance(changes, dict):
                 for field in hidden:
                     if field in changes:
                         changes[field] = [AUDIT_HIDDEN_VALUE, AUDIT_HIDDEN_VALUE]
-                data["changes"] = json.dumps(changes)
+                if isinstance(data["changes"], str):
+                    changes = json.dumps(changes)
+                data["changes"] = changes
         return data
 
     def get_related(self, obj):

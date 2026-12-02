@@ -290,6 +290,32 @@ class TestUserAdministration(APITestCase):
                 self.assertIn("password", body)
                 self.assertIn("Logged", body)
 
+    def test_a_dict_of_changes_is_redacted_as_well(self):
+        # auditlog 3 keeps the changes in a JSONField and hands a dict over
+        from django.contrib.contenttypes.models import ContentType
+        from rest_framework.serializers import Serializer
+
+        from ngen.serializers.tools import AuditSerializer
+
+        entry = LogEntry.objects.create(
+            content_type=ContentType.objects.get_for_model(User),
+            object_pk=str(self.target.pk),
+            object_id=self.target.pk,
+            object_repr="target",
+            action=LogEntry.Action.UPDATE,
+            changes="{}",
+            actor=self.superuser,
+        )
+        changes = {"password": ["old", "new"], "first_name": ["", "Logged"]}
+        with patch.object(
+            Serializer, "to_representation", return_value={"changes": changes}
+        ):
+            data = AuditSerializer().to_representation(entry)
+        self.assertEqual(
+            data["changes"],
+            {"password": ["********", "********"], "first_name": ["", "Logged"]},
+        )
+
     def test_the_audit_log_hides_the_hash_and_the_key(self):
         self.patch_target(
             {
