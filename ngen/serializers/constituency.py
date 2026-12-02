@@ -94,10 +94,57 @@ class NetworkAdminContactSerializer(ContactSerializer):
         }
 
 
+class NetworkEntityNameSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = models.NetworkEntity
+        fields = ["id", "name", "active"]
+        read_only_fields = fields
+
+
 class EntityMinifiedSerializer(AuditSerializerMixin):
     class Meta:
         model = models.NetworkEntity
         fields = ["url", "name"]
+
+
+class ContactNetworksItemSerializer(serializers.ModelSerializer):
+    """
+    One network as the contact lookup reports it: enough to decide what an
+    address belongs to, without the links and the audit trail of the full
+    network api. The entity comes with its own `active` flag: ngen matches
+    addresses to networks regardless of it, so the caller decides what an
+    inactive entity means.
+    """
+
+    network_entity = NetworkEntityNameSerializer(read_only=True)
+
+    class Meta:
+        model = models.Network
+        fields = ["id", "cidr", "domain", "type", "network_entity"]
+        read_only_fields = fields
+
+
+class ContactNetworksSerializer(serializers.ModelSerializer):
+    """
+    A contact looked up by email together with its active networks, for
+    systems that authorize their own users with what ngen knows about them.
+
+    The contact comes with the networks already filtered and attached as
+    `active_networks` by the view; the users and keys a contact may carry are
+    not part of the answer.
+    """
+
+    priority = serializers.CharField(
+        source="priority.name", read_only=True, default=None
+    )
+    networks = ContactNetworksItemSerializer(
+        many=True, read_only=True, source="active_networks"
+    )
+
+    class Meta:
+        model = models.Contact
+        fields = ["id", "name", "username", "type", "role", "priority", "networks"]
+        read_only_fields = ["id", "name", "username", "type", "role"]
 
 
 class ContactMinifiedSerializer(AuditSerializerMixin):

@@ -1,6 +1,9 @@
 from django.shortcuts import get_object_or_404
 import django_filters
-from django.db.models import Count
+from django.db.models import Count, Prefetch
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, extend_schema
+from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework import filters, viewsets, mixins
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
@@ -160,6 +163,68 @@ class NetworkAdminContactViewSet(ContactViewSet):
         return queryset.filter(
             models.Q(users=user) | models.Q(networks__contacts__users=user)
         ).distinct()
+
+
+class ContactNetworksView(APIView):
+    """
+    Which active networks is this email responsible for.
+
+    Meant for other systems that authorize their own users with what ngen
+    knows about its constituency: they hold an email and need the networks
+    behind it. It answers one contact, found by its exact email, with the
+    networks it is directly attached to; the subnetworks of those are implied
+    and the inactive networks are left out (the entity's own flag is reported,
+    not applied: ngen itself ignores it when matching addresses). It needs its
+    own permission so that an integration account can be given this and
+    nothing else of the constituency, and it has its own rate limit because
+    it tells whether an email is known. The email travels in the query string,
+    as any GET lookup does, so it shows up in access logs.
+    """
+
+    permission_classes = [CustomApiViewPermission]
+    required_permissions = ["ngen.view_contact_networks"]
+    throttle_scope = "contact_networks"
+    serializer_class = serializers.ContactNetworksSerializer
+
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                "email",
+                OpenApiTypes.EMAIL,
+                OpenApiParameter.QUERY,
+                required=True,
+                description="Email of the contact, matched whole and ignoring case.",
+            )
+        ],
+        responses={200: serializers.ContactNetworksSerializer},
+    )
+    def get(self, request):
+        email = request.query_params.get("email", "").strip()
+        if not email:
+            raise ValidationError({"email": ["This field is required."]})
+
+        active_networks = Prefetch(
+            "networks",
+            queryset=models.Network.objects.filter(active=True)
+            .select_related("network_entity")
+            .order_by("id"),
+            to_attr="active_networks",
+        )
+        candidates = list(
+            models.Contact.objects.filter(
+                type=models.Contact.TYPE.email, username__iexact=email
+            )
+            .select_related("priority")
+            .prefetch_related(active_networks)
+            .order_by("id")
+        )
+        if not candidates:
+            raise NotFound()
+        # The username is unique as written, not ignoring case: should two
+        # contacts differ only in case, the one spelled like the query wins,
+        # and the oldest otherwise
+        contact = next((c for c in candidates if c.username == email), candidates[0])
+        return Response(self.serializer_class(contact).data)
 
 
 class EntityMinifiedViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
