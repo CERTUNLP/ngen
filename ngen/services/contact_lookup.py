@@ -2,6 +2,8 @@ import ipaddress
 import whois
 import whoisit
 import socket
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as ResolveTimeout
 import requests
 import logging
 
@@ -109,6 +111,7 @@ class ContactLookupService:
     # rebinding) is not covered: the lookup is only for users trusted with
     # can_do_whois_full
     SECURITYTXT_TIMEOUT = 10
+    DNS_TIMEOUT = SECURITYTXT_TIMEOUT
     SECURITYTXT_MAX_BYTES = 64 * 1024
     SECURITYTXT_PORTS = (80, 443)
     SECURITYTXT_REDIRECTS = (301, 302, 303, 307, 308)
@@ -117,13 +120,29 @@ class ContactLookupService:
     )
 
     @staticmethod
+    def resolve(hostname):
+        """
+        The addresses of ``hostname``, waited for as long as the page itself:
+        getaddrinfo has no timeout of its own, and a resolver that does not
+        answer would hold the worker.
+        """
+        pool = ThreadPoolExecutor(max_workers=1)
+        try:
+            return pool.submit(socket.getaddrinfo, hostname, None).result(
+                timeout=ContactLookupService.DNS_TIMEOUT
+            )
+        finally:
+            # a resolution still running is left to end on its own
+            pool.shutdown(wait=False)
+
+    @staticmethod
     def is_public_host(hostname):
         """
         Whether every address the name resolves to is a public one.
         """
         try:
-            infos = socket.getaddrinfo(hostname, None)
-        except (socket.gaierror, UnicodeError, ValueError):
+            infos = ContactLookupService.resolve(hostname)
+        except (socket.gaierror, UnicodeError, ValueError, ResolveTimeout):
             return False
         if not infos:
             return False

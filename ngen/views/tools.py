@@ -315,9 +315,7 @@ class TeamLogoFileUploadView(APIView):
     required_permissions = ["ngen.change_constance"]
 
     MAX_LOGO_SIZE = 2 * 1024 * 1024
-    # Pillow only refuses an image above twice its own bomb limit; the signal
-    # handler decodes the logo to make the thumbnail, so the size is capped here
-    MAX_LOGO_PIXELS = 25_000_000
+    MAX_LOGO_PIXELS = settings.LOGO_MAX_PIXELS
     LOGO_FORMATS = ("PNG", "JPEG", "MPO", "GIF", "WEBP")
 
     def put(self, request, format=None):

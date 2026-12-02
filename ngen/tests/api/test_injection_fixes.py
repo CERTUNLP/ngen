@@ -7,6 +7,7 @@ import io
 import os
 import shutil
 import tempfile
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -289,6 +290,33 @@ class TestTeamLogo(APITestCase):
         self.assertTrue(os.path.exists(self.logo_path))
         self.assertFalse(os.path.exists(candidate))
 
+    def test_a_file_that_is_not_an_image_does_not_replace_the_logo(self):
+        default = settings.CONSTANCE_CONFIG["TEAM_LOGO"][0]
+        text = os.path.join(self.logo_dir, "notes.txt")
+        with open(text, "w") as f:
+            f.write("not an image")
+        huge = os.path.join(self.logo_dir, "huge.png")
+        Image.new("1", (6000, 5000)).save(huge, format="PNG")
+        for candidate in (text, huge):
+            with patch("ngen.signals.config") as config:
+                config_updated.send(
+                    sender=None,
+                    key="TEAM_LOGO",
+                    old_value="x",
+                    new_value=f"config/{os.path.basename(candidate)}",
+                )
+            self.assertEqual(config.TEAM_LOGO, default, candidate)
+            self.assertTrue(os.path.exists(candidate), candidate)
+            self.assertFalse(os.path.exists(self.logo_path), candidate)
+
+    def test_a_missing_file_resets_the_setting(self):
+        with patch("ngen.signals.config") as config:
+            config_updated.send(
+                sender=None, key="TEAM_LOGO", old_value="x", new_value="config/none.png"
+            )
+        self.assertEqual(config.TEAM_LOGO, settings.CONSTANCE_CONFIG["TEAM_LOGO"][0])
+        self.assertFalse(os.path.exists(self.logo_path))
+
     def test_a_huge_image_is_refused(self):
         buffer = io.BytesIO()
         Image.new("1", (6000, 5000)).save(buffer, format="PNG")
@@ -392,6 +420,18 @@ class TestContactLookup(APITestCase):
             "http://10.0.0.1:80/.well-known/security.txt",
         ):
             self.assertFalse(validate(url), url)
+
+    def test_a_resolver_that_does_not_answer_is_not_waited_for(self):
+        def stall(*args):
+            time.sleep(0.5)
+            return [(2, 1, 6, "", ("93.184.216.34", 0))]
+
+        with patch(
+            "ngen.services.contact_lookup.socket.getaddrinfo", side_effect=stall
+        ), patch.object(ContactLookupService, "DNS_TIMEOUT", 0.05):
+            started = time.monotonic()
+            self.assertFalse(ContactLookupService.is_public_host("slow.test"))
+            self.assertLess(time.monotonic() - started, 0.4)
 
     def test_a_redirect_is_only_followed_to_a_public_host(self):
         public = [(2, 1, 6, "", ("93.184.216.34", 0))]
