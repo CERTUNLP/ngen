@@ -8,7 +8,14 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from ngen import models, serializers
-from ngen.filters import EventFilter, CaseFilter, CaseTemplateFilter, NgenSearchFilter
+from ngen.filters import (
+    EventFilter,
+    CaseFilter,
+    CaseTemplateFilter,
+    NetworkAdminCaseFilter,
+    NetworkAdminEventFilter,
+    NgenSearchFilter,
+)
 from ngen.tasks import create_cases_for_matching_events
 from ngen.tasks import retest_event_kintun
 from ngen.views.communication_channel import BaseCommunicationChannelsViewSet
@@ -28,6 +35,7 @@ class EvidenceViewSet(viewsets.ModelViewSet):
 
 
 class NetworkAdminEvidenceViewSet(EvidenceViewSet):
+    serializer_class = serializers.NetworkAdminEvidenceSerializer
     permission_classes = [CustomMethodApiViewPermission]
     required_permissions = {
         "GET": ["ngen.view_evidence_network_admin"],
@@ -130,7 +138,9 @@ class EventViewSet(BaseCommunicationChannelsViewSet):
         user = request.user
         contact = None
         if not user.is_superuser:
-            contact = event.network.contacts.filter(users=user).first()
+            # an event without a network has no contacts to be one of
+            if event.network is not None:
+                contact = event.network.contacts.filter(users=user).first()
 
             if not contact:
                 return Response(
@@ -320,8 +330,23 @@ class EventViewSet(BaseCommunicationChannelsViewSet):
         )
 
 
-class NetworkAdminEventViewSet(EventViewSet):
+class WithoutCommunicationChannels:
+    """
+    The nested routes of the communication channels are not for a network
+    admin: a channel names the reporter and internal addresses the network
+    admin serializers leave out. Without the mapping of the action the
+    router does not register the routes.
+    """
+
+    communication_channels = None
+    communication_channels_detail = None
+
+
+class NetworkAdminEventViewSet(WithoutCommunicationChannels, EventViewSet):
     serializer_class = serializers.NetworkAdminEventSerializer
+    filterset_class = NetworkAdminEventFilter
+    # Not by the reporter, whom their serializer leaves out
+    ordering_fields = [f for f in EventViewSet.ordering_fields if f != "reporter"]
     permission_classes = [CustomMethodApiViewPermission]
     required_permissions = {
         "GET": ["ngen.view_event_network_admin"],
@@ -364,8 +389,18 @@ class CaseViewSet(BaseCommunicationChannelsViewSet):
     permission_classes = [CustomModelPermissions]
 
 
-class NetworkAdminCaseViewSet(CaseViewSet):
+class NetworkAdminCaseViewSet(WithoutCommunicationChannels, CaseViewSet):
     serializer_class = serializers.NetworkAdminCaseSerializer
+    # Not by the addresses of the events: in a case shared with another
+    # network a hit would reveal an address that is not theirs
+    search_fields = ["name", "uuid"]
+    filterset_class = NetworkAdminCaseFilter
+    # Nor by the analysts or the template, which their serializer leaves out
+    ordering_fields = [
+        f
+        for f in CaseViewSet.ordering_fields
+        if f not in ("assigned", "user_creator", "casetemplate_creator")
+    ]
     permission_classes = [CustomMethodApiViewPermission]
     required_permissions = {
         "GET": ["ngen.view_case_network_admin"],

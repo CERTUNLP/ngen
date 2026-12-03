@@ -223,6 +223,26 @@ class EventFilter(BaseFilter, NgenAddressModelFilter):
         }
 
 
+class NetworkAdminEventFilter(EventFilter):
+    """
+    EventFilter for a network admin: without the reporter, which their
+    serializer leaves out and the filter would otherwise confirm, and without
+    parent=<id>, which would confirm the event of another network one of
+    theirs was merged into; parent__isnull, which tells the merged from the
+    top-level ones, stays.
+    """
+
+    class Meta(EventFilter.Meta):
+        fields = {
+            **{
+                k: v
+                for k, v in EventFilter.Meta.fields.items()
+                if k not in ("reporter", "parent")
+            },
+            "parent": ["isnull"],
+        }
+
+
 class CaseFilter(BaseFilter):
     """
     Event model filter.
@@ -277,6 +297,50 @@ class CaseFilter(BaseFilter):
             "parent": ["exact", "isnull"],
             "assigned": ["exact", "isnull"],
             "state": ["exact"],
+        }
+
+
+class NetworkAdminCaseFilter(CaseFilter):
+    """
+    CaseFilter for a network admin: the address filters only match the
+    events of their own networks. In a case shared with another network a
+    hit on a foreign address would confirm an address they must not see.
+    Both conditions go in one filter() call so they apply to the same event.
+    """
+
+    def filter_by_own_events(self, queryset, **lookup):
+        """
+        Filter by the events of the networks of the user only.
+        """
+        return queryset.filter(
+            events__network__contacts__users=self.request.user, **lookup
+        )
+
+    def filter_by_cidr(self, queryset, name, value):
+        """
+        Filter by cidr, among the events of the user.
+        """
+        return self.filter_by_own_events(
+            queryset, events__cidr__net_contained_or_equal=value
+        )
+
+    def filter_by_domain(self, queryset, name, value):
+        """
+        Filter by domain or subdomains, among the events of the user.
+        """
+        return self.filter_by_own_events(queryset, events__domain__endswith=value)
+
+    class Meta(CaseFilter.Meta):
+        # Nor by whom the case is assigned to or created by, nor by the case
+        # of another network it was merged into: their serializer leaves them
+        # out. parent__isnull, which tells the merged from the top-level, stays
+        fields = {
+            **{
+                k: v
+                for k, v in CaseFilter.Meta.fields.items()
+                if k not in ("assigned", "casetemplate_creator", "parent")
+            },
+            "parent": ["isnull"],
         }
 
 
@@ -460,6 +524,25 @@ class ContactFilter(BaseFilter):
         }
 
 
+class NetworkAdminContactFilter(ContactFilter):
+    """
+    ContactFilter for a network admin: filtering by network only matches
+    the networks of the user, so that the id of a network of another
+    contact cannot be tied to a contact they share.
+    """
+
+    network_id = django_filters.NumberFilter(method="filter_by_own_network")
+
+    def filter_by_own_network(self, queryset, name, value):
+        """
+        Filter by a network of the user. Both conditions go in one filter()
+        call so they apply to the same network.
+        """
+        return queryset.filter(
+            networks__id=value, networks__contacts__users=self.request.user
+        )
+
+
 class PlaybookFilter(BaseFilter):
     """
     Playbook model filter.
@@ -547,6 +630,26 @@ class NetworkEntityFilter(BaseFilter):
             "active": ["exact"],
             "networks": ["exact"],
         }
+
+
+class NetworkAdminNetworkEntityFilter(NetworkEntityFilter):
+    """
+    NetworkEntityFilter for a network admin: filtering by network only
+    matches the networks of the user, so that the id of a network of
+    another contact cannot be tied to one of their entities.
+    """
+
+    networks = django_filters.NumberFilter(method="filter_by_own_network")
+    network_id = django_filters.NumberFilter(method="filter_by_own_network")
+
+    def filter_by_own_network(self, queryset, name, value):
+        """
+        Filter by a network of the user. Both conditions go in one filter()
+        call so they apply to the same network.
+        """
+        return queryset.filter(
+            networks__id=value, networks__contacts__users=self.request.user
+        )
 
 
 class AnalyzerFilter(BaseFilter):

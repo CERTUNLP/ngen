@@ -1,6 +1,6 @@
 from django.shortcuts import get_object_or_404
 import django_filters
-from django.db.models import Count
+from django.db.models import Count, Prefetch
 from rest_framework import filters, viewsets, mixins
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
@@ -10,7 +10,14 @@ from rest_framework.response import Response
 
 from ngen import models, serializers
 from rest_framework import permissions, status, viewsets
-from ngen.filters import NetworkFilter, ContactFilter, NetworkEntityFilter, NgenSearchFilter
+from ngen.filters import (
+    NetworkFilter,
+    ContactFilter,
+    NetworkEntityFilter,
+    NetworkAdminContactFilter,
+    NetworkAdminNetworkEntityFilter,
+    NgenSearchFilter,
+)
 from ngen.models.constituency import ContactCheck
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
@@ -95,6 +102,7 @@ class NetworkEntityViewSet(viewsets.ModelViewSet):
 
 class NetworkAdminNetworkEntityViewSet(NetworkEntityViewSet):
     serializer_class = serializers.NetworkAdminNetworkEntitySerializer
+    filterset_class = NetworkAdminNetworkEntityFilter
     permission_classes = [CustomMethodApiViewPermission]
     required_permissions = {
         "GET": ["ngen.view_networkentity_network_admin"],
@@ -106,9 +114,23 @@ class NetworkAdminNetworkEntityViewSet(NetworkEntityViewSet):
     }
 
     def get_queryset(self):
-        queryset = super().get_queryset()
+        """
+        The entities of the user with only their networks, listed and
+        counted: an entity may also hold networks of other contacts.
+        """
         user = self.request.user
-        return queryset.filter(networks__contacts__users=user).distinct()
+        return (
+            models.NetworkEntity.objects.filter(networks__contacts__users=user)
+            # the join of the filter is the one the count walks, so it only
+            # counts the networks of the user; distinct, because a network
+            # with two contacts of the user is joined twice
+            .annotate(networks_count=Count("networks", distinct=True))
+            .prefetch_related(
+                Prefetch("networks", queryset=models.Network.objects.of_user(user))
+            )
+            .order_by("id")
+            .distinct()
+        )
 
 
 class ContactViewSet(viewsets.ModelViewSet):
@@ -143,6 +165,7 @@ class ContactViewSet(viewsets.ModelViewSet):
 
 class NetworkAdminContactViewSet(ContactViewSet):
     serializer_class = serializers.NetworkAdminContactSerializer
+    filterset_class = NetworkAdminContactFilter
     permission_classes = [CustomMethodApiViewPermission]
     required_permissions = {
         "GET": ["ngen.view_contact_network_admin"],
@@ -156,10 +179,17 @@ class NetworkAdminContactViewSet(ContactViewSet):
     def get_queryset(self):
         queryset = super().get_queryset()
         user = self.request.user
-        # user is contact.user or networks are in networks__contacts for user
-        return queryset.filter(
-            models.Q(users=user) | models.Q(networks__contacts__users=user)
-        ).distinct()
+        # user is contact.user or networks are in networks__contacts for user;
+        # of the networks of the contact, only theirs are shown
+        return (
+            queryset.filter(
+                models.Q(users=user) | models.Q(networks__contacts__users=user)
+            )
+            .prefetch_related(
+                Prefetch("networks", queryset=models.Network.objects.of_user(user))
+            )
+            .distinct()
+        )
 
 
 class EntityMinifiedViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
