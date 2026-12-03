@@ -52,18 +52,45 @@ def config_updated_handler(sender, key, old_value, new_value, **kwargs):
         and new_value
         and new_value != settings.CONSTANCE_CONFIG["TEAM_LOGO"][0]
     ):
-        new_file = os.path.join(settings.MEDIA_ROOT, new_value)
+        # The value is a setting anybody with change_constance writes: only a
+        # file inside the logo directory is taken, anything else is ignored
+        logo_dir = os.path.realpath(os.path.dirname(settings.LOGO_PATH))
+        new_file = os.path.realpath(os.path.join(settings.MEDIA_ROOT, new_value))
+        default = settings.CONSTANCE_CONFIG["TEAM_LOGO"][0]
+        if os.path.commonpath([logo_dir, new_file]) != logo_dir:
+            logger.warning("TEAM_LOGO outside of the logo directory ignored: %r", new_value)
+            config.TEAM_LOGO = default
+            return
+        if not os.path.isfile(new_file):
+            logger.warning("TEAM_LOGO is not a file, ignored: %r", new_value)
+            config.TEAM_LOGO = default
+            return
+        # The upload view only takes an image, but the setting may name any
+        # file of the directory: it is decoded whole and the thumbnail made
+        # before anything is copied or removed, so a file that is not an
+        # image of an accepted format and size is left where it is
+        try:
+            with Image.open(new_file) as image:
+                if image.format not in settings.LOGO_FORMATS:
+                    raise ValueError(f"format {image.format}")
+                width, height = image.size
+                if width * height > settings.LOGO_MAX_PIXELS:
+                    raise ValueError("too many pixels")
+                image.load()
+                # the thumbnail is a png, which a cmyk jpeg cannot be saved as
+                wide = image.convert("RGBA")
+                wide.thumbnail(settings.LOGO_WIDE_SIZE)
+        except Exception:
+            logger.warning("TEAM_LOGO is not an image, ignored: %r", new_value)
+            config.TEAM_LOGO = default
+            return
 
-        if os.path.exists(new_file):
-            if new_file != settings.LOGO_PATH:
-                shutil.copy(new_file, settings.LOGO_PATH)
-                os.remove(new_file)
+        if new_file != os.path.realpath(settings.LOGO_PATH):
+            shutil.copy(new_file, settings.LOGO_PATH)
+            os.remove(new_file)
+        wide.save(settings.LOGO_WIDE_PATH)
 
-            image = Image.open(settings.LOGO_PATH)
-            image.thumbnail(settings.LOGO_WIDE_SIZE)
-            image.save(settings.LOGO_WIDE_PATH)
-
-            config.TEAM_LOGO = settings.CONSTANCE_CONFIG["TEAM_LOGO"][0]
+        config.TEAM_LOGO = default
 
     elif (
         key in ["EMAIL_HOST", "EMAIL_PORT", "EMAIL_USERNAME", "EMAIL_PASSWORD"]
