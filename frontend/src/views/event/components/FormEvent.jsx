@@ -6,6 +6,7 @@ import { postArtifact } from "api/services/artifact";
 import { postStringIdentifier } from "api/services/stringIdentifier";
 import { getEvent, patchEvent, putEvent, simulateEvent } from "api/services/events";
 import Alert from "components/Alert/Alert";
+import setAlert from "utils/setAlert";
 import { getMinifiedState } from "api/services/states";
 import ModalCreateCase from "views/case/ModalCreateCase";
 import ModalReadCase from "views/case/ModalReadCase";
@@ -262,7 +263,13 @@ const FormEvent = (props) => {
           }
         })
         .catch((error) => {
-          console.log(error);
+          if (error.response?.status === 403) {
+            // the identification was refused, not the address
+            setShowErrorMessage(false);
+            setAlert(t("error.stringidentifier.forbidden"), "error");
+          } else {
+            console.log(error);
+          }
         })
         .finally(() => {});
     }

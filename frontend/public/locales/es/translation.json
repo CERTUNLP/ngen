@@ -45,6 +45,7 @@
   "error.event": "Se produjo un error al recuperar eventos:",
   "error.ipv4.ipv6.domain": "Debe ingresar un IPv4, IPv6 o Nombre de Dominio",
   "error.ipv4.ipv6.domain.email": "Debe ingresar un IPv4, IPv6, Nombre de Dominio o Correo electrónico",
+  "error.stringidentifier.forbidden": "No tiene permiso para identificar direcciones (use_stringidentifier)",
   "event.last10": "Últimos 10 eventos en el período seleccionado",
   "file.upload": "Agregar archivos",
   "filter.cidr_domain": "CIDR o dominio",

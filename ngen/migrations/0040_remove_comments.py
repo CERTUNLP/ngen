@@ -1,4 +1,11 @@
+import logging
+from functools import reduce
+from operator import or_
+
 from django.db import migrations
+from django.db.models import Q
+
+logger = logging.getLogger(__name__)
 
 # The tables of django-comments-dab 2.7.1, which is no longer installed. Its
 # api was mounted with the library defaults (anonymous read, any authenticated
@@ -30,11 +37,84 @@ def drop_comment_tables(apps, schema_editor):
             "AND tablename LIKE 'comment\\_%'"
         )
         tables.update(row[0] for row in cursor.fetchall())
+        if "comment_comment" in tables:
+            cursor.execute("SELECT to_regclass('comment_comment')")
+            if cursor.fetchone()[0]:
+                cursor.execute('SELECT count(*) FROM "comment_comment"')
+                count = cursor.fetchone()[0]
+                if count:
+                    logger.warning(
+                        "%d comments dropped with the comments module", count
+                    )
         for table in sorted(tables):
             cursor.execute(f'DROP TABLE IF EXISTS "{table}" CASCADE')
         cursor.execute("DELETE FROM django_migrations WHERE app = 'comment'")
     ContentType = apps.get_model("contenttypes", "ContentType")
     ContentType.objects.filter(app_label="comment").delete()
+
+
+def grant_permissions_now_checked(apps, schema_editor):
+    """
+    Two endpoints the interface calls started asking for a permission:
+    /api/stringidentifier/ for use_stringidentifier, called by the event,
+    network and case template forms to identify an address, and
+    /api/eventanalysis/ for view_eventanalysis, read by whoever retests. The
+    roles of a running installation that use them are granted them, as the
+    fixture of a new one has them. On a fresh database the permissions do not
+    exist yet and nobody holds anything, so nothing is done.
+    """
+    Group = apps.get_model("auth", "Group")
+    Permission = apps.get_model("auth", "Permission")
+    User = apps.get_model("ngen", "User")
+
+    def holds(through, codename):
+        return Q(
+            **{
+                f"{through}__codename": codename,
+                f"{through}__content_type__app_label": "ngen",
+            }
+        )
+
+    def grant(codename, to_holders_of):
+        permission = Permission.objects.filter(
+            codename=codename, content_type__app_label="ngen"
+        ).first()
+        if permission is None:
+            return
+        groups = Group.objects.filter(
+            reduce(or_, (holds("permissions", c) for c in to_holders_of))
+        ).distinct()
+        for group in groups:
+            group.permissions.add(permission)
+        # directly or through a group, unless a group granted above covers them
+        users = (
+            User.objects.filter(
+                reduce(
+                    or_,
+                    (
+                        holds("user_permissions", c) | holds("groups__permissions", c)
+                        for c in to_holders_of
+                    ),
+                )
+            )
+            .exclude(groups__permissions=permission)
+            .distinct()
+        )
+        for user in users:
+            user.user_permissions.add(permission)
+
+    grant(
+        "use_stringidentifier",
+        [
+            "add_event",
+            "change_event",
+            "add_network",
+            "change_network",
+            "add_casetemplate",
+            "change_casetemplate",
+        ],
+    )
+    grant("view_eventanalysis", ["can_retest_event", "add_eventanalysis"])
 
 
 class Migration(migrations.Migration):
@@ -46,4 +126,5 @@ class Migration(migrations.Migration):
 
     operations = [
         migrations.RunPython(drop_comment_tables, migrations.RunPython.noop),
+        migrations.RunPython(grant_permissions_now_checked, migrations.RunPython.noop),
     ]

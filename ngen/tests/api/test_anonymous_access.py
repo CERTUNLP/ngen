@@ -3,9 +3,13 @@ What a caller without credentials, or without the right permission, cannot
 reach: the api fails closed, and the comments module is gone.
 """
 
+from importlib import import_module
+from importlib.util import find_spec
 from types import SimpleNamespace
+from unittest import skipUnless
 
-from django.contrib.auth.models import AnonymousUser, Permission
+from django.apps import apps
+from django.contrib.auth.models import AnonymousUser, Group, Permission
 from django.test import RequestFactory, TestCase
 from rest_framework.test import APIClient, APITestCase
 
@@ -48,7 +52,18 @@ class TestAnonymousAccess(APITestCase):
         self.assertEqual(response.status_code, 401)
 
     def test_the_search_needs_a_login(self):
+        # Without Elasticsearch, as in CI, the route is answered by the
+        # DisabledView, which asks for a login as well
         self.assertEqual(self.client.get("/api/search/case/").status_code, 401)
+
+    @skipUnless(find_spec("django_elasticsearch_dsl"), "the search needs Elasticsearch")
+    def test_the_search_view_asks_for_the_case_permission(self):
+        from ngen.documents.case import CaseDocumentViewSet
+
+        self.assertEqual(
+            CaseDocumentViewSet.permission_classes, [CustomApiViewPermission]
+        )
+        self.assertEqual(CaseDocumentViewSet.required_permissions, ["ngen.view_case"])
 
     def test_the_comments_api_is_gone(self):
         self.assertEqual(self.client.get("/api/comment/").status_code, 404)
@@ -241,7 +256,9 @@ class TestCommentsAreGone(TestCase):
         tables_before = connection.introspection.table_names()
         self.assertIn("comment_comment", tables_before)
 
-        migration.drop_comment_tables(apps, SimpleNamespace(connection=connection))
+        with self.assertLogs("ngen.migrations.0040_remove_comments", "WARNING") as logs:
+            migration.drop_comment_tables(apps, SimpleNamespace(connection=connection))
+        self.assertIn("1 comments dropped", logs.output[0])
 
         tables = connection.introspection.table_names()
         for table in migration.COMMENT_TABLES + ["comment_extra"]:
@@ -254,3 +271,43 @@ class TestCommentsAreGone(TestCase):
         self.assertFalse(ContentType.objects.filter(app_label="comment").exists())
         # the rest is untouched
         self.assertIn("user", tables)
+
+
+class TestPermissionsNowCheckedAreGranted(TestCase):
+    """
+    The roles of a running installation that call the endpoints which started
+    asking for a permission get it from the migration, as the fixture gives it
+    to the roles of a new installation.
+    """
+
+    fixtures = FIXTURES
+
+    def test_the_migration_grants_what_the_forms_and_retests_need(self):
+        def perm(codename):
+            return Permission.objects.get(
+                codename=codename, content_type__app_label="ngen"
+            )
+
+        creators = Group.objects.create(name="creators")
+        creators.permissions.set([perm("add_event")])
+        readers = Group.objects.create(name="readers")
+        readers.permissions.set([perm("view_event")])
+        grouped = user_with("grouped")
+        grouped.groups.add(creators)
+        direct = user_with("direct", "change_network")
+        retester = user_with("retester", "can_retest_event")
+        reader = user_with("reader", "view_event")
+
+        migration = import_module("ngen.migrations.0040_remove_comments")
+        migration.grant_permissions_now_checked(apps, None)
+
+        identify = perm("use_stringidentifier")
+        self.assertTrue(creators.permissions.filter(pk=identify.pk).exists())
+        self.assertFalse(readers.permissions.filter(pk=identify.pk).exists())
+        # covered by the group, so not granted directly as well
+        self.assertFalse(grouped.user_permissions.filter(pk=identify.pk).exists())
+        self.assertTrue(grouped.has_perm("ngen.use_stringidentifier"))
+        self.assertTrue(direct.user_permissions.filter(pk=identify.pk).exists())
+        self.assertFalse(reader.has_perm("ngen.use_stringidentifier"))
+        self.assertTrue(retester.has_perm("ngen.view_eventanalysis"))
+        self.assertFalse(direct.has_perm("ngen.view_eventanalysis"))

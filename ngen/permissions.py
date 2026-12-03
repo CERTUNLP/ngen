@@ -123,12 +123,17 @@ class ActionPermission(BasePermission):
 
     Fails closed: an anonymous user is refused, and so is an action that has
     no entry, since the class usually replaces the model permissions of the
-    viewset on the action that declares it.
+    viewset on the action that declares it. OPTIONS is the only exception,
+    as in CustomMethodApiViewPermission: it carries no data and the
+    browsable api needs it.
     """
 
     def has_permission(self, request, view):
         if not request.user or not request.user.is_authenticated:
             return False
+
+        if request.method == "OPTIONS":
+            return True
 
         required_permission = getattr(view, "action_permissions", {}).get(
             getattr(view, "action", None)

@@ -542,7 +542,7 @@ const ReadEvent = ({ routeParams }) => {
         </PermissionCheck>
       )}
 
-      <PermissionCheck permissions={["view_analyzermapping"]}>
+      <PermissionCheck permissions={["view_eventanalysis", "view_analyzermapping"]}>
         <Card>
           <SmallRetestTable
             retests={retests}
