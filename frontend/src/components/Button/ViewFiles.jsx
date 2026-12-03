@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { deleteEvidence } from "../../api/services/evidences";
+import { deleteEvidence, getEvidence } from "../../api/services/evidences";
 import { Button, Card } from "react-bootstrap";
 import ModalConfirm from "../Modal/ModalConfirm";
 import Alert from "../Alert/Alert";
@@ -56,6 +56,30 @@ const ViewFiles = (props) => {
     }
   };
 
+  // A signed link lasts an hour: the file is opened with a fresh one, so a
+  // page left open for longer still opens it. The tab is opened first, in
+  // the click, or the browser would block it
+  const openFile = (event) => {
+    const link = event.currentTarget;
+    const evidenceUrl = link.dataset.evidence;
+    if (!evidenceUrl) {
+      return;
+    }
+    event.preventDefault();
+    const tab = window.open("", "_blank");
+    if (!tab) {
+      return;
+    }
+    tab.opener = null;
+    getEvidence(evidenceUrl)
+      .then((response) => {
+        tab.location = response.data.file;
+      })
+      .catch(() => {
+        tab.location = link.href;
+      });
+  };
+
   const fileIcon = getFileIcon(props.file?.mime, props.file?.type);
 
   const { t } = useTranslation();
@@ -80,6 +104,8 @@ const ViewFiles = (props) => {
           <div className="file-info">
             <a
               href={props.file?.file || "#"}
+              data-evidence={props.file?.url}
+              onClick={openFile}
               target="_blank"
               rel="noopener noreferrer"
               className={`file-details ${props.file?.url ? "" : "disabled"}`}
