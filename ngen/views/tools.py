@@ -26,14 +26,26 @@ from project import settings
 from ngen.tasks import whois_lookup, export_events_for_email_task, internal_address_info
 
 
+@extend_schema(exclude=True)
 class DisabledView(APIView):
-    """View for disabled endpoints"""
+    """
+    What answers at the endpoints of a feature that is off on this
+    installation (the search, without Elasticsearch): not found, with the
+    reason, to whoever is logged in. Out of the schema: it is not an
+    endpoint, it is the absence of one.
+    """
 
-    permission_classes = [CustomModelPermissions]
+    permission_classes = [permissions.IsAuthenticated]
 
-    def dispatch(self, request, *args, **kwargs):
-        response = super().dispatch(request, *args, **kwargs)
-        return response
+    def disabled(self, request, *args, **kwargs):
+        return Response(
+            {"detail": "This feature is disabled on this installation."},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+
+    # Every method, the ones APIView answers on its own included: an OPTIONS
+    # describing a view that is off, or a 405 for TRACE, would say otherwise
+    get = post = put = patch = delete = head = options = trace = disabled
 
 
 class HealthView(APIView):
