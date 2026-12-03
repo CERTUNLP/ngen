@@ -37,13 +37,14 @@ class EmailMessageViewSet(viewsets.ModelViewSet):
     serializer_class = serializers.EmailMessageListSerializer
     permission_classes = [CustomModelPermissions]
     # Queueing a message (add) is not the same as putting mail on the wire or
-    # taking it off the queue: the actions below ask for their own permission
+    # taking it off the queue: the actions below ask for their own permission.
+    # Composing a new message does both, so it asks for both
     action_permissions = {
         "send_queued": "ngen.send_emailmessage",
         "send_all_pending": "ngen.send_emailmessage",
         "resend": "ngen.send_emailmessage",
         "retry": "ngen.send_emailmessage",
-        "send_email": "ngen.send_emailmessage",
+        "send_email": ["ngen.add_emailmessage", "ngen.send_emailmessage"],
         "discard": "ngen.change_emailmessage",
         "cancel_dispatched": "ngen.change_emailmessage",
     }

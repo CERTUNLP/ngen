@@ -5,8 +5,10 @@ change_emailmessage.
 """
 
 import json
+import os
 from unittest.mock import patch
 
+from django.apps import apps
 from django.contrib.auth.models import Permission
 from rest_framework.test import APIClient, APITestCase
 
@@ -86,7 +88,7 @@ class TestEmailActionsPermissions(APITestCase):
             )
         self.assertEqual(delay.call_count, 2)
 
-    def test_resending_and_composing_need_the_send_permission_only(self):
+    def test_resending_needs_the_send_permission_only(self):
         user = user_with("sender", "view_emailmessage", "send_emailmessage")
         client = client_for(user)
         sent = make_email(status="sent")
@@ -94,22 +96,34 @@ class TestEmailActionsPermissions(APITestCase):
             response = client.post(f"/api/emailmessage/{sent.pk}/resend/")
         self.assertEqual(response.status_code, 201, response.data)
         delay.assert_called_once()
+
+    def test_composing_a_new_message_needs_add_and_send(self):
+        # it queues a message of its own and puts it on the wire
+        message = {
+            "recipients": [{"name": "to", "email": "to@ngen.test"}],
+            "subject": "Hi",
+            "body": "There",
+        }
+        for codenames in (("send_emailmessage",), ("add_emailmessage",)):
+            client = client_for(user_with("_".join(codenames), *codenames))
+            with patch("ngen.views.email_message.EmailHandler.send_email") as send:
+                response = client.post(
+                    "/api/emailmessage/send_email/", message, format="json"
+                )
+            self.assertEqual(response.status_code, 403, codenames)
+            send.assert_not_called()
+        both = user_with("composer", "add_emailmessage", "send_emailmessage")
         with patch("ngen.views.email_message.EmailHandler.send_email") as send:
-            send.return_value = sent
-            response = client.post(
-                "/api/emailmessage/send_email/",
-                {
-                    "recipients": [{"name": "to", "email": "to@ngen.test"}],
-                    "subject": "Hi",
-                    "body": "There",
-                },
-                format="json",
+            send.return_value = make_email(status="sent")
+            response = client_for(both).post(
+                "/api/emailmessage/send_email/", message, format="json"
             )
         self.assertEqual(response.status_code, 200, response.data)
         send.assert_called_once()
 
     def test_the_shipped_groups_that_queue_mail_also_send_it(self):
-        with open("ngen/fixtures/group.json") as fixture:
+        path = os.path.join(apps.get_app_config("ngen").path, "fixtures", "group.json")
+        with open(path) as fixture:
             groups = {
                 g["fields"]["name"]: g["fields"]["permissions"]
                 for g in json.load(fixture)

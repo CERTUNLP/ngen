@@ -219,21 +219,23 @@ const EmailQueue = () => {
                     ))}
                   </ButtonGroup>
                 </Col>
-                <Col sm="auto" className="d-flex align-items-center">
-                  <Form.Check
-                    type="switch"
-                    id="auto-send-toggle"
-                    checked={!!stats.auto_send}
-                    onChange={handleToggleAutoSend}
-                    label={
-                      <small className="text-nowrap">
-                        {stats.auto_send
-                          ? t("ngen.email_queue.auto_send")
-                          : t("ngen.email_queue.manual_send")}
-                      </small>
-                    }
-                  />
-                </Col>
+                <PermissionCheck permissions="change_constance">
+                  <Col sm="auto" className="d-flex align-items-center">
+                    <Form.Check
+                      type="switch"
+                      id="auto-send-toggle"
+                      checked={!!stats.auto_send}
+                      onChange={handleToggleAutoSend}
+                      label={
+                        <small className="text-nowrap">
+                          {stats.auto_send
+                            ? t("ngen.email_queue.auto_send")
+                            : t("ngen.email_queue.manual_send")}
+                        </small>
+                      }
+                    />
+                  </Col>
+                </PermissionCheck>
                 <PermissionCheck permissions="send_emailmessage">
                   <Col sm="auto">
                     <Button
