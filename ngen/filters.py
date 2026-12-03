@@ -226,11 +226,21 @@ class EventFilter(BaseFilter, NgenAddressModelFilter):
 class NetworkAdminEventFilter(EventFilter):
     """
     EventFilter for a network admin: without the reporter, which their
-    serializer leaves out and the filter would otherwise confirm.
+    serializer leaves out and the filter would otherwise confirm, and without
+    parent=<id>, which would confirm the event of another network one of
+    theirs was merged into; parent__isnull, which tells the merged from the
+    top-level ones, stays.
     """
 
     class Meta(EventFilter.Meta):
-        fields = {k: v for k, v in EventFilter.Meta.fields.items() if k != "reporter"}
+        fields = {
+            **{
+                k: v
+                for k, v in EventFilter.Meta.fields.items()
+                if k not in ("reporter", "parent")
+            },
+            "parent": ["isnull"],
+        }
 
 
 class CaseFilter(BaseFilter):
@@ -321,12 +331,16 @@ class NetworkAdminCaseFilter(CaseFilter):
         return self.filter_by_own_events(queryset, events__domain__endswith=value)
 
     class Meta(CaseFilter.Meta):
-        # Nor by whom the case is assigned to or created by: their serializer
-        # leaves the analysts out
+        # Nor by whom the case is assigned to or created by, nor by the case
+        # of another network it was merged into: their serializer leaves them
+        # out. parent__isnull, which tells the merged from the top-level, stays
         fields = {
-            k: v
-            for k, v in CaseFilter.Meta.fields.items()
-            if k not in ("assigned", "casetemplate_creator")
+            **{
+                k: v
+                for k, v in CaseFilter.Meta.fields.items()
+                if k not in ("assigned", "casetemplate_creator", "parent")
+            },
+            "parent": ["isnull"],
         }
 
 

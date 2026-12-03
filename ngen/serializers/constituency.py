@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from rest_framework.reverse import reverse
 
 from ngen import models
 from ngen.serializers.common.mixins import AuditSerializerMixin
@@ -18,12 +19,11 @@ class NetworkSerializer(AuditSerializerMixin):
 
 
 class NetworkAdminNetworkSerializer(NetworkSerializer):
-    children = serializers.HyperlinkedRelatedField(
-        many=True, read_only=True, view_name="networkadminnetwork-detail"
-    )
-    parent = serializers.HyperlinkedRelatedField(
-        many=False, read_only=True, view_name="networkadminnetwork-detail"
-    )
+    # The tree of networks is shared: the parent of a network of theirs is
+    # usually the network of everybody, and a child may belong to another
+    # contact. Only the ones they can read are told, as with merged events
+    children = serializers.SerializerMethodField()
+    parent = serializers.SerializerMethodField()
 
     class Meta(NetworkSerializer.Meta):
         extra_kwargs = {
@@ -31,6 +31,30 @@ class NetworkAdminNetworkSerializer(NetworkSerializer):
             "contacts": {"view_name": "networkadmincontact-detail"},
             "network_entity": {"view_name": "networkadminnetworkentity-detail"},
         }
+
+    def own_networks(self, queryset):
+        return queryset.filter(
+            pk__in=models.Network.objects.of_user(self.context["request"].user)
+        )
+
+    def link(self, network):
+        return reverse(
+            "networkadminnetwork-detail",
+            args=[network.pk],
+            request=self.context.get("request"),
+        )
+
+    def get_parent(self, obj):
+        if obj.parent_id is None:
+            return None
+        parent = self.own_networks(models.Network.objects.filter(pk=obj.parent_id))
+        return self.link(parent.first()) if parent.exists() else None
+
+    def get_children(self, obj):
+        return [
+            self.link(network)
+            for network in self.own_networks(obj.children.all()).order_by("id")
+        ]
 
 
 class NetworkEntitySerializer(AuditSerializerMixin):
@@ -63,6 +87,23 @@ class NetworkEntitySerializerReduced(serializers.HyperlinkedModelSerializer):
     class Meta:
         model = models.NetworkEntity
         fields = ["url", "name", "slug", "active", "networks", "events"]
+
+
+class NetworkAdminNetworkEntitySerializerReduced(NetworkEntitySerializerReduced):
+    """
+    An entity of the dashboard as a network admin sees it: the links point to
+    the network admin endpoints, and the networks are the ones the presenter
+    prefetched, theirs only.
+    """
+
+    networks = serializers.HyperlinkedRelatedField(
+        many=True, read_only=True, view_name="networkadminnetwork-detail"
+    )
+
+    class Meta(NetworkEntitySerializerReduced.Meta):
+        extra_kwargs = {
+            "url": {"view_name": "networkadminnetworkentity-detail"},
+        }
 
 
 class ContactSerializer(AuditSerializerMixin):

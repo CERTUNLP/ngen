@@ -38,7 +38,6 @@ NETWORK_ADMIN_PERMISSIONS = {
     "view_networkentity_network_admin",
     "view_contact_network_admin",
     "view_dashboard",
-    "view_dashboard_network_admin",
     "can_mark_event_as_solved",
     "view_minified_taxonomy",
     "view_minified_feed",
@@ -573,11 +572,83 @@ class NetworkAdminTestCase(APITestCase):
         for path, ordering in [
             ("case/", "assigned"),
             ("case/", "-user_creator"),
+            ("case/", "casetemplate_creator"),
             ("event/", "reporter"),
         ]:
             with self.subTest(path=path, ordering=ordering):
                 response = self.client.get(self.url(path), {"ordering": ordering})
                 self.assertEqual(response.status_code, status.HTTP_200_OK)
+                # ignored: the same order as without it
+                self.assertEqual(
+                    [r["url"] for r in response.data["results"]],
+                    [r["url"] for r in self.client.get(self.url(path)).data["results"]],
+                )
+        case = self.client.get(self.url(f"case/{self.own_case.id}/")).data
+        self.assertNotIn("casetemplate_creator", case)
+
+    def test_the_parent_filter_tells_the_merged_apart_but_not_from_whom(self):
+        # parent=<id> would confirm the identifier of an event or case of
+        # another network one of theirs was merged into; only parent__isnull,
+        # which the lists use to leave the merged out, is kept
+        Event.objects.filter(pk=self.own_events[1].pk).update(
+            parent=self.other_event.pk
+        )
+        Case.objects.filter(pk=self.mixed_case.pk).update(parent=self.other_case.pk)
+        for path, foreign in [
+            ("event/", self.other_event.id),
+            ("case/", self.other_case.id),
+        ]:
+            with self.subTest(path=path):
+                total = self.client.get(self.url(path)).data["count"]
+                by_parent = self.client.get(self.url(path), {"parent": foreign})
+                self.assertEqual(by_parent.data["count"], total)
+                top_level = self.client.get(self.url(path), {"parent__isnull": "true"})
+                self.assertEqual(top_level.data["count"], total - 1)
+
+    def test_networks_of_other_contacts_in_their_tree_are_not_told(self):
+        # addresses away from the events, so that no event changes network
+        foreign_child = Network.objects.create(
+            cidr="10.10.200.0/24", network_entity=self.other_entity
+        )
+        foreign_child.contacts.add(self.other_contact)
+        own_child = Network.objects.create(
+            cidr="10.10.100.0/24", network_entity=self.entity
+        )
+        own_child.contacts.add(self.contact)
+
+        network = self.client.get(self.url(f"network/{self.network.id}/")).data
+        self.assertEqual(
+            network["children"],
+            [f"http://testserver{NETWORK_ADMIN}network/{own_child.id}/"],
+        )
+        # the parent of their network, if any, is the network of everybody
+        self.assertIsNone(network["parent"])
+        child = self.client.get(self.url(f"network/{own_child.id}/")).data
+        self.assertEqual(
+            child["parent"],
+            f"http://testserver{NETWORK_ADMIN}network/{self.network.id}/",
+        )
+        self.assertEqual(
+            self.client.get(self.url(f"network/{foreign_child.id}/")).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+    def test_the_evidence_of_a_case_links_to_the_network_admin_endpoints(self):
+        evidence = Evidence.objects.create(
+            file=SimpleUploadedFile("case.txt", b"case evidence"),
+            content_type=ContentType.objects.get_for_model(Case),
+            object_id=self.own_case.id,
+        )
+        case = self.client.get(self.url(f"case/{self.own_case.id}/")).data
+        self.assertEqual(
+            case["evidence"],
+            [f"http://testserver{NETWORK_ADMIN}evidence/{evidence.id}/"],
+        )
+        detail = self.client.get(self.url(f"evidence/{evidence.id}/")).data
+        self.assertEqual(
+            detail["related"],
+            f"http://testserver{NETWORK_ADMIN}case/{self.own_case.id}/",
+        )
 
     def test_marking_an_event_without_a_network_as_solved_is_refused(self):
         orphan = self.create_event("203.0.113.9")
@@ -658,9 +729,30 @@ class NetworkAdminTestCase(APITestCase):
         entity = entities.data["network_entities"][0]
         self.assertEqual(
             entity["networks"],
-            [f"http://testserver/api/network/{self.network.id}/"],
+            [f"http://testserver{NETWORK_ADMIN}network/{self.network.id}/"],
         )
         self.assertNotIn(str(foreign_event.uuid), {e["uuid"] for e in entity["events"]})
+
+    def test_dashboard_tells_no_analysts_and_links_to_their_endpoints(self):
+        Case.objects.filter(pk=self.own_case.pk).update(assigned=self.admin)
+        events = self.dashboard(self.client, "events").data["events"]
+        self.assertEqual(len(events), len(self.own_events))
+        for event in events:
+            self.assertNotIn("reporter", event)
+            for field in ("url", "case", "network"):
+                if event[field]:
+                    self.assertIn(NETWORK_ADMIN, event[field], field)
+        cases = self.dashboard(self.client, "cases").data["cases"]
+        self.assertEqual(len(cases), 2)
+        for case in cases:
+            self.assertNotIn("assigned", case)
+            self.assertIn(f"{NETWORK_ADMIN}case/", case["url"])
+        entities = self.dashboard(self.client, "network_entities").data
+        entity = entities["network_entities"][0]
+        self.assertIn(f"{NETWORK_ADMIN}networkentity/", entity["url"])
+        for event in entity["events"]:
+            self.assertNotIn("reporter", event)
+            self.assertIn(f"{NETWORK_ADMIN}event/", event["url"])
 
     def test_dashboard_is_not_scoped_for_a_user_who_can_list_every_event(self):
         analyst = User.objects.create_user(
@@ -673,3 +765,11 @@ class NetworkAdminTestCase(APITestCase):
         events = self.dashboard(client, "events")
         self.assertEqual(events.status_code, status.HTTP_200_OK)
         self.assertEqual(len(events.data["events"]), len(self.own_events) + 2)
+        # told as to an analyst: the reporter, links to the analyst endpoints
+        self.assertIn("reporter", events.data["events"][0])
+        self.assertIn("/api/event/", events.data["events"][0]["url"])
+        cases = self.dashboard(client, "cases")
+        counts = {c["uuid"]: c["events_count"] for c in cases.data["cases"]}
+        # every event of the shared case, counted by the serializer itself
+        self.assertEqual(counts[str(self.mixed_case.uuid)], 2)
+        self.assertIn("assigned", cases.data["cases"][0])

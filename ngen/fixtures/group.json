@@ -2668,11 +2668,6 @@
         "custompermissionsupport"
       ],
       [
-        "view_dashboard_network_admin",
-        "ngen",
-        "custompermissionsupport"
-      ],
-      [
         "can_mark_event_as_solved",
         "ngen",
         "event"

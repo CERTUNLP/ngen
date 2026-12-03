@@ -19,6 +19,8 @@ class DashboardPresenter:
     """
 
     QUERY_LIMIT = 10
+    # Whether the data is the user's share of it, serialized for a network admin
+    scoped = False
 
     def __init__(self, request):
         self.request = request
@@ -178,6 +180,8 @@ class NetworkAdminDashboardPresenter(DashboardPresenter):
     """
     Presenter to organize Network Admin Dashboard logic.
     """
+
+    scoped = True
 
     def get_events(self):
         # distinct: the join with the contacts repeats an event for every

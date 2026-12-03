@@ -395,7 +395,7 @@ class NetworkAdminCaseViewSet(WithoutCommunicationChannels, CaseViewSet):
     # network a hit would reveal an address that is not theirs
     search_fields = ["name", "uuid"]
     filterset_class = NetworkAdminCaseFilter
-    # Nor by the analysts, whom their serializer leaves out
+    # Nor by the analysts or the template, which their serializer leaves out
     ordering_fields = [
         f
         for f in CaseViewSet.ordering_fields

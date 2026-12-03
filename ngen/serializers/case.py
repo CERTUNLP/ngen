@@ -193,36 +193,14 @@ class EventSerializer(
         return attrs
 
 
-class NetworkAdminEventSerializer(EventSerializer):
-    children = serializers.HyperlinkedRelatedField(
-        many=True, read_only=True, view_name="networkadminevent-detail"
-    )
-    evidence = serializers.HyperlinkedRelatedField(
-        many=True, read_only=True, view_name="networkadminevidence-detail"
-    )
-    # Declared here because the links of the parent serializer point to the
-    # endpoints of the analysts, which a network admin cannot follow
-    case = serializers.HyperlinkedRelatedField(
-        read_only=True, view_name="networkadmincase-detail"
-    )
-    network = serializers.HyperlinkedRelatedField(
-        read_only=True, view_name="networkadminnetwork-detail"
-    )
-    # A merge may cross networks: the parent or a child of a visible event can
-    # belong to the network of another contact, and a link to it would only
-    # tell its identifier and answer 404. Only the ones they can read are told
-    parent = serializers.SerializerMethodField()
-    children = serializers.SerializerMethodField()
-
-    class Meta(EventSerializer.Meta):
-        fields = [
-            f
-            for f in EventSerializer.Meta.fields
-            if f not in ["history", "reporter", "comments", "todos", "tasks"]
-        ]
-        extra_kwargs = {
-            "url": {"view_name": "networkadminevent-detail"},
-        }
+class NetworkAdminEventLinksMixin:
+    """
+    The parent and children of an event as a network admin may see them. A
+    merge may cross networks: the parent or a child of a visible event can
+    belong to the network of another contact, and a link to it would only
+    tell its identifier and answer 404. Only the ones they can read are told.
+    The serializer declares parent and children as SerializerMethodFields.
+    """
 
     def own_events(self, queryset):
         return queryset.filter(
@@ -239,6 +217,32 @@ class NetworkAdminEventSerializer(EventSerializer):
         return network_admin_detail_links(
             self.own_events(obj.children.all()), self.context["request"]
         )
+
+
+class NetworkAdminEventSerializer(NetworkAdminEventLinksMixin, EventSerializer):
+    evidence = serializers.HyperlinkedRelatedField(
+        many=True, read_only=True, view_name="networkadminevidence-detail"
+    )
+    # Declared here because the links of the parent serializer point to the
+    # endpoints of the analysts, which a network admin cannot follow
+    case = serializers.HyperlinkedRelatedField(
+        read_only=True, view_name="networkadmincase-detail"
+    )
+    network = serializers.HyperlinkedRelatedField(
+        read_only=True, view_name="networkadminnetwork-detail"
+    )
+    parent = serializers.SerializerMethodField()
+    children = serializers.SerializerMethodField()
+
+    class Meta(EventSerializer.Meta):
+        fields = [
+            f
+            for f in EventSerializer.Meta.fields
+            if f not in ["history", "reporter", "comments", "todos", "tasks"]
+        ]
+        extra_kwargs = {
+            "url": {"view_name": "networkadminevent-detail"},
+        }
 
 
 class EventSerializerReduced(
@@ -276,6 +280,31 @@ class EventSerializerReduced(
             "initial_taxonomy_slug",
             "tags",
         ]
+
+
+class NetworkAdminEventSerializerReduced(
+    NetworkAdminEventLinksMixin, EventSerializerReduced
+):
+    """
+    An event of the dashboard as a network admin sees it: without the
+    reporter, with links to the network admin endpoints, and without the
+    parent and children of other networks, as in the detail.
+    """
+
+    case = serializers.HyperlinkedRelatedField(
+        read_only=True, view_name="networkadmincase-detail"
+    )
+    network = serializers.HyperlinkedRelatedField(
+        read_only=True, view_name="networkadminnetwork-detail"
+    )
+    parent = serializers.SerializerMethodField()
+    children = serializers.SerializerMethodField()
+
+    class Meta(EventSerializerReduced.Meta):
+        fields = [f for f in EventSerializerReduced.Meta.fields if f != "reporter"]
+        extra_kwargs = {
+            "url": {"view_name": "networkadminevent-detail"},
+        }
 
 
 class CaseSerializer(
@@ -436,10 +465,20 @@ class NetworkAdminCaseSerializer(CaseSerializer):
     parent = serializers.SerializerMethodField()
 
     class Meta(CaseSerializer.Meta):
+        # Without the analysts, and without the template that opened the
+        # case: links to the endpoints of the analysts, which a network admin
+        # cannot follow
         fields = [
             f
             for f in CaseSerializer.Meta.fields
-            if f not in ["history", "user_creator", "comments", "assigned"]
+            if f
+            not in [
+                "history",
+                "user_creator",
+                "comments",
+                "assigned",
+                "casetemplate_creator",
+            ]
         ]
         extra_kwargs = {
             "url": {"view_name": "networkadmincase-detail"},
@@ -529,6 +568,25 @@ class CaseSerializerReducedWithEventsCount(CaseSerializerReduced):
         # A presenter may have counted them already, within a scope of its own
         counted = getattr(obj, "events_count", None)
         return counted if counted is not None else obj.events.count()
+
+
+class NetworkAdminCaseSerializerReducedWithEventsCount(
+    CaseSerializerReducedWithEventsCount
+):
+    """
+    A case of the dashboard as a network admin sees it: without the analyst
+    it is assigned to, linking to the network admin endpoint.
+    """
+
+    class Meta(CaseSerializerReducedWithEventsCount.Meta):
+        fields = [
+            f
+            for f in CaseSerializerReducedWithEventsCount.Meta.fields
+            if f != "assigned"
+        ]
+        extra_kwargs = {
+            "url": {"view_name": "networkadmincase-detail"},
+        }
 
 
 class CaseTemplateSerializer(AuditSerializerMixin):
