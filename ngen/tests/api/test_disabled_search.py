@@ -1,7 +1,12 @@
-from django.test import override_settings
+from unittest import skipIf
+
+from django.conf import settings
+from django.test import SimpleTestCase, override_settings
+from django.urls import resolve
 from rest_framework import status
 from rest_framework.test import APIClient
 
+from ngen import views
 from ngen.tests.api.api_test_case_with_login import APITestCaseWithLogin
 
 
@@ -31,3 +36,17 @@ class DisabledSearchTestCase(APITestCaseWithLogin):
     def test_it_still_asks_for_credentials(self):
         response = APIClient().get("/api/search/case/")
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+
+@skipIf(settings.ELASTIC_ENABLED, "the search is served here")
+class DisabledSearchRouteTestCase(SimpleTestCase):
+    """
+    Where the suite runs without Elasticsearch, as CI does, the project's own
+    routes send the search to the disabled view: it is the last pattern, and
+    only there when the search is off.
+    """
+
+    def test_the_project_routes_the_search_to_the_disabled_view(self):
+        for path in ("/api/search/case/", "/api/search/case/1/"):
+            with self.subTest(path=path):
+                self.assertIs(resolve(path).func.cls, views.DisabledView)
