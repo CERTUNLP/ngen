@@ -11,6 +11,32 @@ class NetworkAdmin(admin.ModelAdmin):
     readonly_fields = ["parent"]
 
 
+class NgenUserAdmin(UserAdmin):
+    """
+    The admin site follows the rule of the api: nobody grants what they do
+    not hold. A staff member who is not a superuser neither touches a
+    superuser nor edits the flags, groups and permissions of anybody.
+    """
+
+    PRIVILEGES = ("is_superuser", "is_staff", "groups", "user_permissions")
+
+    def has_change_permission(self, request, obj=None):
+        if obj is not None and obj.is_superuser and not request.user.is_superuser:
+            return False
+        return super().has_change_permission(request, obj)
+
+    def has_delete_permission(self, request, obj=None):
+        if obj is not None and obj.is_superuser and not request.user.is_superuser:
+            return False
+        return super().has_delete_permission(request, obj)
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = list(super().get_readonly_fields(request, obj))
+        if not request.user.is_superuser:
+            fields += [f for f in self.PRIVILEGES if f not in fields]
+        return fields
+
+
 class EventAdmin(admin.ModelAdmin):
     readonly_fields = ["parent"]
 
@@ -24,7 +50,7 @@ class EventAdmin(admin.ModelAdmin):
 admin.site.register(Feed)
 admin.site.register(Priority)
 admin.site.register(Tlp)
-admin.site.register(User, UserAdmin)
+admin.site.register(User, NgenUserAdmin)
 
 # announcement
 admin.site.register(Announcement)

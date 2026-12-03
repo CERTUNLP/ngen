@@ -5,11 +5,14 @@ back from it or from the audit log.
 """
 
 import json
+from importlib import import_module
 from unittest.mock import patch
 
 from auditlog.models import LogEntry
+from django.apps import apps
+from django.contrib import admin
 from django.contrib.auth.models import Group, Permission
-from django.test import SimpleTestCase
+from django.test import RequestFactory, SimpleTestCase
 from rest_framework.test import APIClient, APITestCase
 from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -160,6 +163,67 @@ class TestUserAdministration(APITestCase):
         self.assertTrue(User.objects.filter(pk=self.superuser.pk).exists())
         self.assertEqual(client.delete(f"/api/user/{self.target.pk}/").status_code, 204)
 
+    def test_a_user_beyond_reach_is_not_deleted_either(self):
+        self.admin.user_permissions.add(Permission.objects.get(codename="delete_user"))
+        client = client_for(User.objects.get(pk=self.admin.pk))
+        staff = user_with("staffer")
+        staff.is_staff = True
+        staff.save()
+        # holds something the administrator does not
+        permitted = user_with("permitted", "view_event")
+        for user in (staff, permitted):
+            with self.subTest(user=user.username):
+                response = client.delete(f"/api/user/{user.pk}/")
+                self.assertEqual(response.status_code, 403, response.data)
+                self.assertTrue(User.objects.filter(pk=user.pk).exists())
+        response = client_for(self.superuser).delete(f"/api/user/{staff.pk}/")
+        self.assertEqual(response.status_code, 204)
+
+    def test_the_admin_site_follows_the_same_rule(self):
+        # The admin site lets a staff member with change_user edit any user:
+        # as a non-superuser they can neither touch a superuser nor the flags,
+        # groups and permissions of anybody
+        self.admin.is_staff = True
+        self.admin.save()
+        user_admin = admin.site._registry[User]
+        request = RequestFactory().get("/api/admin/ngen/user/")
+        request.user = self.admin
+        self.assertFalse(user_admin.has_change_permission(request, self.superuser))
+        self.assertFalse(user_admin.has_delete_permission(request, self.superuser))
+        self.assertTrue(user_admin.has_change_permission(request, self.target))
+        for field in ("is_superuser", "is_staff", "groups", "user_permissions"):
+            self.assertIn(field, user_admin.get_readonly_fields(request, self.target))
+        request.user = self.superuser
+        self.assertTrue(user_admin.has_change_permission(request, self.superuser))
+        self.assertNotIn("is_superuser", user_admin.get_readonly_fields(request))
+        # through the site itself: a superuser is shown read-only, since the
+        # administrator may view users, and is not saved; the flags of a user
+        # within reach are not in the form
+        web = APIClient()
+        web.force_login(self.admin)
+        page = f"/api/admin/ngen/user/{self.superuser.pk}/change/"
+        response = web.get(page)
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, 'name="_save"')
+        self.assertEqual(web.post(page, {"is_superuser": "on"}).status_code, 403)
+        response = web.get(f"/api/admin/ngen/user/{self.target.pk}/change/")
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'name="_save"')
+        self.assertNotContains(response, 'name="is_superuser"')
+        self.assertNotContains(response, 'name="groups"')
+
+    def test_a_grant_is_logged(self):
+        group = Group.objects.create(name="Granted")
+        self.admin.groups.add(group)
+        response = self.patch_target(
+            {"groups": [f"http://testserver/api/groups/{group.pk}/"]}
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        entries = LogEntry.objects.get_for_object(self.target)
+        self.assertTrue(
+            any("groups" in (entry.changes or "") for entry in entries), entries
+        )
+
     def test_a_superuser_still_grants_everything(self):
         client = client_for(self.superuser)
         response = self.patch_target({"is_superuser": True, "is_staff": True}, client)
@@ -289,6 +353,46 @@ class TestUserAdministration(APITestCase):
                 self.assertNotIn("k-new", body)
                 self.assertIn("password", body)
                 self.assertIn("Logged", body)
+
+    def test_the_migration_redacts_what_was_logged_before(self):
+        from django.contrib.contenttypes.models import ContentType
+
+        logged = {
+            "password": ["pbkdf2_sha256$old", "pbkdf2_sha256$new"],
+            "api_key": ["k-old", "k-new"],
+            "first_name": ["", "Logged"],
+        }
+        entry = LogEntry.objects.create(
+            content_type=ContentType.objects.get_for_model(User),
+            object_pk=str(self.target.pk),
+            object_id=self.target.pk,
+            object_repr="target",
+            action=LogEntry.Action.UPDATE,
+            changes=json.dumps(logged),
+            actor=self.superuser,
+        )
+        untouched = LogEntry.objects.create(
+            content_type=ContentType.objects.get_for_model(Group),
+            object_pk="1",
+            object_id=1,
+            object_repr="group",
+            action=LogEntry.Action.UPDATE,
+            changes=json.dumps({"password": ["not", "ours"]}),
+            actor=self.superuser,
+        )
+        migration = import_module("ngen.migrations.0044_redact_audit_secrets")
+        migration.redact_logged_secrets(apps, None)
+        entry.refresh_from_db()
+        self.assertEqual(
+            json.loads(entry.changes),
+            {
+                "password": ["********", "********"],
+                "api_key": ["********", "********"],
+                "first_name": ["", "Logged"],
+            },
+        )
+        untouched.refresh_from_db()
+        self.assertEqual(json.loads(untouched.changes), {"password": ["not", "ours"]})
 
     def test_a_dict_of_changes_is_redacted_as_well(self):
         # auditlog 3 keeps the changes in a JSONField and hands a dict over

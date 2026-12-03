@@ -43,7 +43,11 @@ for model in apps.all_models["ngen"].values():
         )
 
 auditlog.register(
-    User, exclude_fields=["last_login", "api_key"], mask_fields=["password"]
+    User,
+    exclude_fields=["last_login", "api_key"],
+    mask_fields=["password"],
+    # a grant is a change of the user as much as a flag is
+    m2m_fields={"groups", "user_permissions"},
 )
 
 from ngen.models.tag import TaggedObject

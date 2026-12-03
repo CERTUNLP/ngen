@@ -6,7 +6,7 @@ from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.reverse import reverse
 from rest_framework.validators import UniqueValidator
-from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
+from rest_framework_simplejwt.exceptions import InvalidToken
 from rest_framework_simplejwt.serializers import (
     TokenObtainPairSerializer,
     TokenRefreshSerializer,
@@ -15,7 +15,6 @@ from rest_framework_simplejwt.token_blacklist.models import (
     BlacklistedToken,
     OutstandingToken,
 )
-from rest_framework_simplejwt.tokens import RefreshToken
 
 from ngen.models import User
 from ngen.tokens import SessionRefreshToken
@@ -37,22 +36,16 @@ def permission_names(permissions):
 def current_session(request):
     """
     The jti of the refresh token of the session that made the request: the
-    ``sid`` claim of its access token, or the refresh cookie when the
-    request came to a token endpoint. None when it cannot be told.
+    ``sid`` claim of its access token. None when it cannot be told, as with
+    an access token minted before the claim existed, or with a request that
+    did not come with one (the refresh cookie never reaches these endpoints,
+    it is scoped to the token endpoint).
     """
     if request is None:
         return None
     auth = getattr(request, "auth", None)
     sid = auth.get(SessionRefreshToken.SESSION_CLAIM) if hasattr(auth, "get") else None
-    if sid:
-        return sid
-    cookie = request.COOKIES.get("refresh_token")
-    if cookie:
-        try:
-            return RefreshToken(cookie)["jti"]
-        except TokenError:
-            pass
-    return None
+    return sid or None
 
 
 def revoke_tokens(user, request=None):

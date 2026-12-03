@@ -86,9 +86,16 @@ class UserViewSet(viewsets.ModelViewSet):
     permission_classes = [CustomModelPermissions]
 
     def perform_destroy(self, instance):
-        # The same rule the serializer applies to edits
-        if instance.is_superuser and not self.request.user.is_superuser:
-            raise PermissionDenied("Only a superuser can delete a superuser.")
+        # The same rule the serializer applies to edits: nobody deletes a user
+        # who holds something they do not
+        actor = self.request.user
+        if not actor.is_superuser:
+            if instance.is_superuser:
+                raise PermissionDenied("Only a superuser can delete a superuser.")
+            if not serializers.UserSerializer.within_reach(instance, actor):
+                raise PermissionDenied(
+                    "You cannot delete a user with privileges you do not hold."
+                )
         super().perform_destroy(instance)
 
 
