@@ -118,8 +118,9 @@ class CustomMethodApiViewPermission(BasePermission):
 
 class ActionPermission(BasePermission):
     """
-    Checks the permission that the view maps to the current action in its
-    action_permissions attribute (keyed by action name, not by http method).
+    Checks the permission, or every one of a list of them, that the view maps
+    to the current action in its action_permissions attribute (keyed by action
+    name, not by http method).
 
     Fails closed: an anonymous user is refused, and so is an action that has
     no entry, since the class usually replaces the model permissions of the
@@ -135,11 +136,13 @@ class ActionPermission(BasePermission):
         if request.method == "OPTIONS":
             return True
 
-        required_permission = getattr(view, "action_permissions", {}).get(
+        required = getattr(view, "action_permissions", {}).get(
             getattr(view, "action", None)
         )
+        if isinstance(required, str):
+            required = [required]
 
-        if not required_permission:
+        if not required:
             return False
 
-        return request.user.has_perm(required_permission)
+        return request.user.has_perms(required)

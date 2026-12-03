@@ -3,6 +3,7 @@ import { Badge, Button, Modal, Row, Spinner, Table } from "react-bootstrap";
 import CrudButton from "components/Button/CrudButton";
 import { useTranslation } from "react-i18next";
 import { getEmailFailmsg } from "api/services/emailqueue";
+import { currentUserHasPermissions } from "utils/permissions";
 
 const statusBadge = (message, t, onClickError) => {
   if (message.status === "failed") {
@@ -50,6 +51,9 @@ const retryColumn = (msg, t, onRetry, sendingId) => {
         <i className="fas fa-check-circle" /> {t("ngen.email_queue.retried")}
       </span>
     );
+  }
+  if (!currentUserHasPermissions("send_emailmessage")) {
+    return <span className="text-muted">-</span>;
   }
   return (
     <CrudButton
@@ -170,6 +174,7 @@ const TableEmailQueue = ({
                         text={t("ngen.email_queue.send_now")}
                         onClick={() => onSendNow(msg)}
                         disabled={sendingId === msg.id}
+                        permissions="send_emailmessage"
                       />
                       <CrudButton
                         type="delete"
@@ -177,6 +182,7 @@ const TableEmailQueue = ({
                         text={t("ngen.email_queue.discard")}
                         onClick={() => onDiscard(msg)}
                         disabled={sendingId === msg.id}
+                        permissions="change_emailmessage"
                       />
                     </>
                   )}
@@ -187,6 +193,7 @@ const TableEmailQueue = ({
                       text={t("ngen.email_queue.cancel")}
                       onClick={() => onCancel(msg)}
                       disabled={sendingId === msg.id}
+                      permissions="change_emailmessage"
                     />
                   )}
                   {msg.status === "sent" && (
@@ -196,6 +203,7 @@ const TableEmailQueue = ({
                       text={t("ngen.email_queue.resend")}
                       onClick={() => onResend(msg)}
                       disabled={sendingId === msg.id}
+                      permissions="send_emailmessage"
                     />
                   )}
                   {msg.status === "cancelled" && (
@@ -205,6 +213,7 @@ const TableEmailQueue = ({
                       text={t("ngen.email_queue.resend")}
                       onClick={() => onResend(msg)}
                       disabled={sendingId === msg.id}
+                      permissions="send_emailmessage"
                     />
                   )}
                 </td>

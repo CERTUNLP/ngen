@@ -6,6 +6,11 @@
     "name": "Administrator",
     "permissions": [
       [
+        "send_emailmessage",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
         "can_do_whois",
         "ngen",
         "custompermissionsupport"
@@ -1319,6 +1324,11 @@
   "fields": {
     "name": "Analist",
     "permissions": [
+      [
+        "send_emailmessage",
+        "ngen",
+        "custompermissionsupport"
+      ],
       [
         "can_do_whois",
         "ngen",

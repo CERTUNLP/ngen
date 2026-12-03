@@ -8,6 +8,7 @@ import TableEmailQueue from "./TableEmailQueue";
 import DetailModalEmailQueue from "./DetailModalEmailQueue";
 import AdvancedPagination from "components/Pagination/AdvancedPagination";
 import Alert from "components/Alert/Alert";
+import PermissionCheck from "components/Auth/PermissionCheck";
 
 const getStatusTabs = (t) => [
   { key: "all", label: t("ngen.email_queue.tab_all"), filter: "", statKey: "total" },
@@ -218,32 +219,36 @@ const EmailQueue = () => {
                     ))}
                   </ButtonGroup>
                 </Col>
-                <Col sm="auto" className="d-flex align-items-center">
-                  <Form.Check
-                    type="switch"
-                    id="auto-send-toggle"
-                    checked={!!stats.auto_send}
-                    onChange={handleToggleAutoSend}
-                    label={
-                      <small className="text-nowrap">
-                        {stats.auto_send
-                          ? t("ngen.email_queue.auto_send")
-                          : t("ngen.email_queue.manual_send")}
-                      </small>
-                    }
-                  />
-                </Col>
-                <Col sm="auto">
-                  <Button
-                    size="sm"
-                    variant={!stats.pending || stats.pending === 0 ? "outline-secondary" : "outline-primary"}
-                    onClick={() => setSendAllConfirm(true)}
-                    disabled={!stats.pending || stats.pending === 0}
-                    className="text-capitalize"
-                  >
-                    {t("ngen.email_queue.send_all")}
-                  </Button>
-                </Col>
+                <PermissionCheck permissions="change_constance">
+                  <Col sm="auto" className="d-flex align-items-center">
+                    <Form.Check
+                      type="switch"
+                      id="auto-send-toggle"
+                      checked={!!stats.auto_send}
+                      onChange={handleToggleAutoSend}
+                      label={
+                        <small className="text-nowrap">
+                          {stats.auto_send
+                            ? t("ngen.email_queue.auto_send")
+                            : t("ngen.email_queue.manual_send")}
+                        </small>
+                      }
+                    />
+                  </Col>
+                </PermissionCheck>
+                <PermissionCheck permissions="send_emailmessage">
+                  <Col sm="auto">
+                    <Button
+                      size="sm"
+                      variant={!stats.pending || stats.pending === 0 ? "outline-secondary" : "outline-primary"}
+                      onClick={() => setSendAllConfirm(true)}
+                      disabled={!stats.pending || stats.pending === 0}
+                      className="text-capitalize"
+                    >
+                      {t("ngen.email_queue.send_all")}
+                    </Button>
+                  </Col>
+                </PermissionCheck>
               </Row>
             </Card.Header>
             <Card.Body>
