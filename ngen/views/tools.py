@@ -1,4 +1,3 @@
-import os
 import time
 import random
 import django_filters
@@ -316,7 +315,7 @@ class TeamLogoFileUploadView(APIView):
 
     MAX_LOGO_SIZE = 2 * 1024 * 1024
     MAX_LOGO_PIXELS = settings.LOGO_MAX_PIXELS
-    LOGO_FORMATS = ("PNG", "JPEG", "MPO", "GIF", "WEBP")
+    LOGO_FORMATS = settings.LOGO_FORMATS
 
     def put(self, request, format=None):
         file_obj = request.data.get("file")
@@ -330,13 +329,14 @@ class TeamLogoFileUploadView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         # Only a raster image is accepted: the file is served inline as the
-        # team logo, and an svg carries scripts
+        # team logo, and an svg carries scripts. Decoded whole: a truncated
+        # file fails here, not in the handler that makes the thumbnail
         try:
             image = Image.open(file_obj)
             width, height = image.size
             if width * height > self.MAX_LOGO_PIXELS:
                 raise ValueError("too many pixels")
-            image.verify()
+            image.load()
         except Exception:
             return Response(
                 {"detail": "The logo must be an image of a reasonable size."},
@@ -374,10 +374,16 @@ class WhoisLookupView(APIView):
         ip_or_domain = serializer.validated_data["ip_or_domain"]
         scope = serializer.validated_data.get("scope", None)
 
+        # can_do_whois reads what ngen knows; asking whois, rdap and the
+        # security.txt of the outside takes can_do_whois_full
         if not (
             request.user.is_superuser or request.user.has_perm("ngen.can_do_whois_full")
         ):
-            raise PermissionDenied()
+            if scope not in (None, "internal"):
+                raise PermissionDenied(
+                    "Looking outside of ngen takes the full lookup permission."
+                )
+            scope = "internal"
 
         task = whois_lookup.delay(ip_or_domain, scope=scope)
         # Whoever queued it is the one who reads the result
@@ -443,7 +449,7 @@ def lookup_task_key(task_id):
 
 class TaskStatusView(APIView):
     """
-    Consulta el estado de la tarea dada su ID: a staff member reads any task,
+    The state and result of a task, by id: a staff member reads any task,
     whoever queued a lookup reads that one.
     """
 

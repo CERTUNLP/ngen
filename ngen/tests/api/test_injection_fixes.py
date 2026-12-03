@@ -3,6 +3,7 @@ Data that reaches the application through the api is data: it is not compiled
 as a template, not opened as a path and not fetched from any host.
 """
 
+import datetime
 import io
 import os
 import shutil
@@ -73,10 +74,11 @@ class TestReportPlaceholders(TestCase):
         from django.utils import timezone
 
         self.event.date = timezone.make_aware(
-            timezone.datetime(2026, 11, 30, 23, 30), timezone.utc
+            timezone.datetime(2026, 11, 30, 23, 30), datetime.timezone.utc
         )
+        # the english format, whatever NGEN_LANG the suite runs with
         with override_settings(
-            TIME_ZONE="America/Argentina/Buenos_Aires", USE_L10N=True
+            TIME_ZONE="America/Argentina/Buenos_Aires", LANGUAGE_CODE="en"
         ):
             rendered = render_report_content("{{event.date}}", self.event)
         self.assertIn("8:30", rendered)
@@ -297,7 +299,16 @@ class TestTeamLogo(APITestCase):
             f.write("not an image")
         huge = os.path.join(self.logo_dir, "huge.png")
         Image.new("1", (6000, 5000)).save(huge, format="PNG")
-        for candidate in (text, huge):
+        # a format the upload does not take either
+        bmp = os.path.join(self.logo_dir, "logo.bmp")
+        Image.new("RGB", (4, 4)).save(bmp, format="BMP")
+        # a jpeg cut short passes a header check and fails when decoded
+        truncated = os.path.join(self.logo_dir, "cut.jpg")
+        buffer = io.BytesIO()
+        Image.new("RGB", (64, 64)).save(buffer, format="JPEG")
+        with open(truncated, "wb") as f:
+            f.write(buffer.getvalue()[: len(buffer.getvalue()) // 2])
+        for candidate in (text, huge, bmp, truncated):
             with patch("ngen.signals.config") as config:
                 config_updated.send(
                     sender=None,
@@ -308,6 +319,23 @@ class TestTeamLogo(APITestCase):
             self.assertEqual(config.TEAM_LOGO, default, candidate)
             self.assertTrue(os.path.exists(candidate), candidate)
             self.assertFalse(os.path.exists(self.logo_path), candidate)
+
+    def test_a_cmyk_jpeg_becomes_the_logo_and_its_png_thumbnail(self):
+        candidate = os.path.join(self.logo_dir, "print.jpg")
+        Image.new("CMYK", (300, 100)).save(candidate, format="JPEG")
+        with patch("ngen.signals.config") as config:
+            config_updated.send(
+                sender=None,
+                key="TEAM_LOGO",
+                old_value="x",
+                new_value="config/print.jpg",
+            )
+        self.assertEqual(config.TEAM_LOGO, settings.CONSTANCE_CONFIG["TEAM_LOGO"][0])
+        self.assertTrue(os.path.exists(self.logo_path))
+        self.assertFalse(os.path.exists(candidate))
+        with Image.open(settings.LOGO_WIDE_PATH) as wide:
+            self.assertEqual(wide.format, "PNG")
+            self.assertLessEqual(wide.size, settings.LOGO_WIDE_SIZE)
 
     def test_a_missing_file_resets_the_setting(self):
         with patch("ngen.signals.config") as config:
@@ -345,11 +373,20 @@ class TestTeamLogo(APITestCase):
 class TestContactLookup(APITestCase):
     fixtures = FIXTURES
 
-    def test_without_the_full_permission_the_lookup_is_refused(self):
+    def test_without_the_full_permission_only_ngen_is_looked_up(self):
         user = user_with("whois", "can_do_whois")
         with patch("ngen.views.tools.whois_lookup.delay") as delay:
+            delay.return_value.id = "task-1"
             response = client_for(user).post(
                 "/api/lookup/", {"ip_or_domain": "example.com"}, format="json"
+            )
+        self.assertEqual(response.status_code, 202)
+        delay.assert_called_once_with("example.com", scope="internal")
+        with patch("ngen.views.tools.whois_lookup.delay") as delay:
+            response = client_for(user).post(
+                "/api/lookup/",
+                {"ip_or_domain": "example.com", "scope": "external"},
+                format="json",
             )
         self.assertEqual(response.status_code, 403)
         delay.assert_not_called()
@@ -475,6 +512,7 @@ class TestContactLookup(APITestCase):
                         "example.com", "DOMAIN"
                     )
                 self.assertEqual(result["abuse_emails"], ["abuse@example.com"])
+                self.assertEqual(result["url"], "https://example.com/security.txt")
                 self.assertEqual(get.call_count, 2)
                 self.assertEqual(
                     get.call_args.args[0], "https://example.com/security.txt"
@@ -488,3 +526,5 @@ class TestContactLookup(APITestCase):
             result = ContactLookupService.securitytxt_lookup("intranet.test", "DOMAIN")
         self.assertEqual(result, {"error": ContactLookupService.SECURITYTXT_REFUSED})
         get.assert_not_called()
+        # resolved once, not once to validate and once more to fetch
+        self.assertEqual(resolve.call_count, 1)

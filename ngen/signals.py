@@ -66,14 +66,20 @@ def config_updated_handler(sender, key, old_value, new_value, **kwargs):
             config.TEAM_LOGO = default
             return
         # The upload view only takes an image, but the setting may name any
-        # file of the directory: one that is not an image, or too big to
-        # decode, is neither copied over the logo nor deleted
+        # file of the directory: it is decoded whole and the thumbnail made
+        # before anything is copied or removed, so a file that is not an
+        # image of an accepted format and size is left where it is
         try:
             with Image.open(new_file) as image:
+                if image.format not in settings.LOGO_FORMATS:
+                    raise ValueError(f"format {image.format}")
                 width, height = image.size
                 if width * height > settings.LOGO_MAX_PIXELS:
                     raise ValueError("too many pixels")
-                image.verify()
+                image.load()
+                # the thumbnail is a png, which a cmyk jpeg cannot be saved as
+                wide = image.convert("RGBA")
+                wide.thumbnail(settings.LOGO_WIDE_SIZE)
         except Exception:
             logger.warning("TEAM_LOGO is not an image, ignored: %r", new_value)
             config.TEAM_LOGO = default
@@ -82,10 +88,7 @@ def config_updated_handler(sender, key, old_value, new_value, **kwargs):
         if new_file != os.path.realpath(settings.LOGO_PATH):
             shutil.copy(new_file, settings.LOGO_PATH)
             os.remove(new_file)
-
-        image = Image.open(settings.LOGO_PATH)
-        image.thumbnail(settings.LOGO_WIDE_SIZE)
-        image.save(settings.LOGO_WIDE_PATH)
+        wide.save(settings.LOGO_WIDE_PATH)
 
         config.TEAM_LOGO = default
 

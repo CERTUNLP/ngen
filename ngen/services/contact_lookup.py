@@ -16,6 +16,13 @@ from ngen.models.common.parsing import StringIdentifier, StringType
 logger = logging.getLogger(__name__)
 
 
+class SecurityTxtRefused(Exception):
+    """
+    A security.txt url that is not looked up at all: not http(s), not a web
+    port, or a host that is not public.
+    """
+
+
 class ContactLookupService:
 
     @staticmethod
@@ -174,12 +181,15 @@ class ContactLookupService:
     @staticmethod
     def fetch_securitytxt(url):
         """
-        The text behind ``url``, or None when there is none. A redirect is
-        followed one hop, to a target that passes the same checks: requests
-        would otherwise follow it anywhere, checked or not.
+        The url finally read and the text behind it, or None when there is
+        none. A redirect is followed one hop, to a target that passes the same
+        checks: requests would otherwise follow it anywhere, checked or not.
+        A first url that fails the checks is refused, not missing.
         """
-        for _ in range(2):
+        for hop in range(2):
             if not ContactLookupService.validate_securitytxt_url(url):
+                if hop == 0:
+                    raise SecurityTxtRefused(url)
                 return None
             with requests.get(
                 url,
@@ -195,7 +205,7 @@ class ContactLookupService:
                 body = response.raw.read(
                     ContactLookupService.SECURITYTXT_MAX_BYTES, decode_content=True
                 )
-                return body.decode(response.encoding or "utf-8", errors="replace")
+                return url, body.decode(response.encoding or "utf-8", errors="replace")
         return None
 
     @staticmethod
@@ -219,12 +229,15 @@ class ContactLookupService:
             else:
                 parsed_url = f"https://{domain}/.well-known/security.txt"
 
-            if not ContactLookupService.validate_securitytxt_url(parsed_url):
+            try:
+                found = ContactLookupService.fetch_securitytxt(parsed_url)
+            except SecurityTxtRefused:
                 # Refused, not missing: the analyst is told why nothing came back
                 return {"error": ContactLookupService.SECURITYTXT_REFUSED}
-            text = ContactLookupService.fetch_securitytxt(parsed_url)
-            if text is None:
+            if found is None:
                 return {"error": "No security.txt found."}
+            # the url read, after a redirect, is the one shown
+            parsed_url, text = found
 
             abuse_emails = [
                 l.split(":")[-1].strip()

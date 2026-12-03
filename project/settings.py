@@ -695,6 +695,8 @@ LOGO_WIDE_SIZE = (200, 50)
 # Pillow only refuses an image above twice its own bomb limit; the logo is
 # decoded to make the thumbnail, so its size is capped here
 LOGO_MAX_PIXELS = 25_000_000
+# Only a raster image: the logo is served inline, and an svg carries scripts
+LOGO_FORMATS = ("PNG", "JPEG", "MPO", "GIF", "WEBP")
 LOGO_WIDE_PATH = os.path.join(
     f"{MEDIA_ROOT}", CONSTANCE_FILE_ROOT, "teamlogo_200_50.png"
 )
