@@ -27,6 +27,7 @@ import { COMPONENT_URL } from "config/constant";
 import LetterFormat from "components/LetterFormat";
 import AuditModal from "views/audits/components/AuditModal";
 import DateShowField from "components/Field/DateShowField";
+import { currentUserHasPermissions } from "utils/permissions";
 
 const ReadEvent = ({ routeParams }) => {
   const basePath = routeParams.basePath || "";
@@ -151,7 +152,8 @@ const ReadEvent = ({ routeParams }) => {
 
   useEffect(() => {
     const fetchAllRetests = async () => {
-      if (eventItem) {
+      // The table that shows them is gated by view_analyzermapping as well
+      if (eventItem && currentUserHasPermissions(["view_eventanalysis", "view_analyzermapping"])) {
         try {
           const response = await getRetests(eventItem.url, isFirstLoad);
           setRetests(response || []);
@@ -540,7 +542,7 @@ const ReadEvent = ({ routeParams }) => {
         </PermissionCheck>
       )}
 
-      <PermissionCheck permissions={["view_analyzermapping"]}>
+      <PermissionCheck permissions={["view_eventanalysis", "view_analyzermapping"]}>
         <Card>
           <SmallRetestTable
             retests={retests}
@@ -558,13 +560,6 @@ const ReadEvent = ({ routeParams }) => {
         <Card.Body>
           <Table responsive>
             <tbody>
-              <tr>
-                <td>{t("ngen.comments")}</td>
-                <td>
-                  <Form.Control plaintext readOnly defaultValue="" />
-                </td>
-              </tr>
-
               <tr>
                 <td>{t("ngen.date.created")}</td>
                 <td>

@@ -10,6 +10,7 @@ import Select from "react-select";
 import makeAnimated from "react-select/animated";
 import DropdownState from "../../../components/Dropdown/DropdownState";
 import Alert from "../../../components/Alert/Alert";
+import setAlert from "../../../utils/setAlert";
 import { postStringIdentifier } from "../../../api/services/stringIdentifier";
 import SelectLabel from "../../../components/Select/SelectLabel";
 import { useTranslation } from "react-i18next";
@@ -116,7 +117,13 @@ const FormCreateNetwork = (props) => {
           setShowErrorMessage(response.data.artifact_type === "OTHER" || response.data.artifact_type === "EMAIL");
         })
         .catch((error) => {
-          console.log(error);
+          if (error.response?.status === 403) {
+            // the identification was refused, not the address
+            setShowErrorMessage(false);
+            setAlert(t("error.stringidentifier.forbidden"), "error");
+          } else {
+            console.log(error);
+          }
         })
         .finally(() => {});
     }

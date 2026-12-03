@@ -440,21 +440,6 @@ const ReadCase = ({ routeParams, useLocalStorage=false }) => {
               loading={loadingEvents}
             />
 
-            <Card>
-              <Card.Header>
-                <Card.Title as="h5">{t("w.info")}</Card.Title>
-              </Card.Header>
-              <Card.Body>
-                <Row>
-                  <Col sm={6} lg={3}>
-                    {t("ngen.comments")}
-                  </Col>
-                  <Col>
-                    <Form.Control plaintext readOnly defaultValue={caseItem.comments} />
-                  </Col>
-                </Row>
-              </Card.Body>
-            </Card>
             {caseItem.children.length > 0 ? (
               <Card>
                 <Card.Header>

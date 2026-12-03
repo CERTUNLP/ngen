@@ -166,12 +166,6 @@ class EventTest(TestCase):
         self.assertEqual(self.event.tasks.count(), 1)
         self.assertEqual(self.event.tasks.last(), self.task)
 
-    def test_comments(self):
-        """
-        This will test Event comments attribute
-        """
-        self.assertEqual(self.event.comments.count(), 0)
-
     def test_uuid(self):
         """
         This will test Event uuid attribute
