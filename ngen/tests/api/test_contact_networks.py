@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from django.apps import apps
 from django.contrib.auth.models import Group, Permission
+from django.core.cache import cache
 from django.urls import reverse
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
@@ -47,6 +48,11 @@ class TestContactNetworks(APITestCaseWithLogin):
             cidr="163.10.5.0/24", network_entity=cls.entity
         )
         cls.foreign.contacts.add(cls.other)
+
+    def setUp(self):
+        super().setUp()
+        # the throttle counts in the cache, which outlives a test
+        cache.clear()
 
     def lookup(self, email, client=None):
         return (client or self.client).get(self.url, {"email": email})
