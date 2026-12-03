@@ -181,6 +181,11 @@ REST_FRAMEWORK = {
         # worker while it lasts
         "media": os.environ.get("NGEN_THROTTLE_MEDIA", "60/min"),
     },
+    # An anonymous request is counted by address. Behind the nginx of the stack,
+    # which appends the client to X-Forwarded-For, the client is the last
+    # address of the header; a client cannot pick a bucket of its own by
+    # sending the header, as long as this is the number of proxies in front
+    "NUM_PROXIES": int(os.environ.get("NGEN_NUM_PROXIES", "1")),
 }
 
 # Without this django keeps the cache inside each process, and the sso login,

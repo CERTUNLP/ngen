@@ -335,6 +335,22 @@ class MediaTestCase(APITestCase):
 
     # Behind nginx
 
+    def test_an_anonymous_client_is_counted_by_the_address_the_proxy_appended(self):
+        # The throttle of the signed links counts by address: behind the nginx
+        # of the stack the client is the last address of X-Forwarded-For, so a
+        # client cannot pick a bucket of its own by sending the header
+        from rest_framework.test import APIRequestFactory
+        from rest_framework.throttling import ScopedRateThrottle
+
+        request = APIRequestFactory().get(
+            "/api/media/x",
+            HTTP_X_FORWARDED_FOR="1.2.3.4, 10.0.0.9",
+            REMOTE_ADDR="172.18.0.2",
+        )
+        self.assertEqual(ScopedRateThrottle().get_ident(request), "10.0.0.9")
+        bare = APIRequestFactory().get("/api/media/x", REMOTE_ADDR="172.18.0.2")
+        self.assertEqual(ScopedRateThrottle().get_ident(bare), "172.18.0.2")
+
     @override_settings(MEDIA_X_ACCEL_REDIRECT=True)
     def test_nginx_sends_the_file_when_asked_to(self):
         client = self.client_for("analyst")
