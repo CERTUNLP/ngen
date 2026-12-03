@@ -15,6 +15,7 @@ import { getMinifiedFeed } from "../../api/services/feeds";
 import { useTranslation } from "react-i18next";
 import { currentUserHasPermissions } from "utils/permissions";
 import PermissionCheck from "components/Auth/PermissionCheck";
+import { networkAdminPath } from "utils/networkAdmin";
 
 const DashDefault = ({ routeParams }) => {
   // TODO: Remove this when home page is implemented
@@ -22,12 +23,6 @@ const DashDefault = ({ routeParams }) => {
     return <React.Fragment></React.Fragment>;
   }
 
-  // Whoever may list events or cases only as a network admin reaches them
-  // through the network admin views
-  const networkAdminPath = (resource) =>
-    !currentUserHasPermissions([`view_${resource}`]) && currentUserHasPermissions([`view_${resource}_network_admin`])
-      ? "/networkadmin"
-      : "";
   const eventsBasePath = networkAdminPath("event");
   const casesBasePath = networkAdminPath("case");
 

@@ -19,6 +19,7 @@ import TaxonomyComponent from "views/tanstackquery/TaxonomyComponent";
 import { getState } from "api/services/states";
 import apiInstance from "api/api";
 import setAlert from "utils/setAlert";
+import { closeCasePermission } from "utils/networkAdmin";
 
 
 
@@ -70,9 +71,6 @@ const TableCase = ({
   const [showCloseCaseModal, setShowCloseCaseModal] = useState(false);
   const [closeCaseInfo, setCloseCaseInfo] = useState(null);
 
-  // Closing is a PATCH to the url of the case, so the permission it asks for
-  // is the one of that endpoint, not the one of the route the table lives in
-  const closeCasePermission = (caseItem) => (caseItem.url?.includes("/networkadmin/") ? "change_case_network_admin" : "change_case");
   const [closingCase, setClosingCase] = useState(false);
   const [solvedCases, setSolvedCases] = useState(new Set());
 

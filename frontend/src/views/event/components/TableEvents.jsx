@@ -159,11 +159,6 @@ const TableEvents = ({
     navigate(basePath + "/events/view/" + id);
   };
 
-  const navigateToCase = (url, casesBasePath) => {
-    const id = url.split("/").slice(-2)[0];
-    navigate(casesBasePath + "/cases/view/" + id);
-  };
-
   // Función para determinar el color de fondo según el tag del evento
   const getRowClass = (event) =>
     event?.tags?.includes("falso positivo") ? "row-false-positive" : "row-default";  
