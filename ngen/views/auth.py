@@ -3,6 +3,7 @@ from django.conf import settings
 from django.contrib.auth.models import Group, Permission
 from django.urls import reverse
 from rest_framework import permissions, filters, status, viewsets, mixins
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
@@ -16,6 +17,7 @@ from ngen.serializers import (
     RegisterSerializer,
     CustomTokenObtainPairSerializer,
     CookieTokenRefreshSerializer,
+    SessionTokenRefreshSerializer,
 )
 from ngen.permissions import (
     CustomApiViewPermission,
@@ -82,6 +84,19 @@ class UserViewSet(viewsets.ModelViewSet):
     ]
     serializer_class = serializers.UserSerializer
     permission_classes = [CustomModelPermissions]
+
+    def perform_destroy(self, instance):
+        # The same rule the serializer applies to edits: nobody deletes a user
+        # who holds something they do not
+        actor = self.request.user
+        if not actor.is_superuser:
+            if instance.is_superuser:
+                raise PermissionDenied("Only a superuser can delete a superuser.")
+            if not serializers.UserSerializer.within_reach(instance, actor):
+                raise PermissionDenied(
+                    "You cannot delete a user with privileges you do not hold."
+                )
+        super().perform_destroy(instance)
 
 
 class UserProfileViewSet(
@@ -185,6 +200,7 @@ class CustomTokenRefreshView(TokenRefreshView):
     the same as the one the frontend uses
     """
 
+    serializer_class = SessionTokenRefreshSerializer
     throttle_scope = "token_refresh"
 
 

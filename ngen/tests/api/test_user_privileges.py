@@ -1,0 +1,640 @@
+"""
+Editing users does not include making them more than one is, and the
+credentials the application stores are written through the api, never read
+back from it or from the audit log.
+"""
+
+import json
+from importlib import import_module
+from unittest.mock import patch
+
+from auditlog.models import LogEntry
+from django.apps import apps
+from django.contrib import admin
+from django.contrib.auth.models import Group, Permission
+from django.test import RequestFactory, SimpleTestCase
+from rest_framework.test import APIClient, APITestCase
+from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken
+from rest_framework_simplejwt.tokens import RefreshToken
+
+from ngen.models import Analyzer, User
+from ngen.tokens import SessionRefreshToken
+from ngen.utils import mask_secrets
+
+FIXTURES = ["tests/priority.json", "tests/user.json"]
+
+
+def user_with(username, *codenames):
+    user = User.objects.create_user(
+        username=username, email=f"{username}@ngen.test", password="Secret1!x"
+    )
+    for codename in codenames:
+        user.user_permissions.add(Permission.objects.get(codename=codename))
+    return user
+
+
+def client_for(user):
+    client = APIClient()
+    client.force_authenticate(user)
+    return client
+
+
+def is_revoked(refresh):
+    return BlacklistedToken.objects.filter(token__jti=refresh["jti"]).exists()
+
+
+def session_client(user):
+    """
+    A client authenticated with the access token of a session of the user,
+    the way a browser is: no cookie, since it only travels to the token
+    endpoints.
+    """
+    refresh = SessionRefreshToken.for_user(user)
+    client = APIClient()
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {refresh.access_token}")
+    return client, refresh
+
+
+class TestUserAdministration(APITestCase):
+    """
+    Nobody hands out what they do not hold.
+    """
+
+    fixtures = FIXTURES
+
+    def setUp(self):
+        self.admin = user_with("useradmin", "view_user", "add_user", "change_user")
+        self.client = client_for(self.admin)
+        self.target = user_with("target")
+        self.superuser = User.objects.get(username="ngen")
+
+    def patch_target(self, data, client=None):
+        return (client or self.client).patch(
+            f"/api/user/{self.target.pk}/", data, format="json"
+        )
+
+    def test_a_user_administrator_cannot_make_a_superuser_or_a_staff_member(self):
+        for flag in ("is_superuser", "is_staff"):
+            response = self.patch_target({flag: True})
+            self.assertEqual(response.status_code, 400, flag)
+            self.assertIn(flag, response.data)
+        self.target.refresh_from_db()
+        self.assertFalse(self.target.is_superuser)
+        self.assertFalse(self.target.is_staff)
+
+    def test_a_user_administrator_cannot_create_a_superuser(self):
+        response = self.client.post(
+            "/api/user/",
+            {
+                "username": "newadmin",
+                "email": "newadmin@ngen.test",
+                "password": "Secret1!x",
+                "is_superuser": True,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(User.objects.filter(username="newadmin").exists())
+
+    def test_sending_the_flags_unchanged_is_fine(self):
+        # The edit form sends every field back, whether it was touched or not
+        response = self.patch_target(
+            {"is_superuser": False, "is_staff": False, "groups": [], "first_name": "x"}
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+
+    def test_a_staff_member_makes_another_one_but_not_a_superuser(self):
+        self.admin.is_staff = True
+        self.admin.save()
+        client = client_for(User.objects.get(pk=self.admin.pk))
+        self.assertEqual(self.patch_target({"is_staff": True}, client).status_code, 200)
+        self.assertEqual(
+            self.patch_target({"is_superuser": True}, client).status_code, 400
+        )
+
+    def test_only_the_groups_one_belongs_to_can_be_given(self):
+        mine = Group.objects.create(name="mine")
+        other = Group.objects.create(name="other")
+        self.admin.groups.add(mine)
+        client = client_for(User.objects.get(pk=self.admin.pk))
+        group_url = lambda group: f"http://testserver/api/groups/{group.pk}/"
+
+        response = self.patch_target({"groups": [group_url(other)]}, client)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("groups", response.data)
+
+        response = self.patch_target({"groups": [group_url(mine)]}, client)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(list(self.target.groups.all()), [mine])
+
+        # With a group the editor lacks, the user is out of their reach
+        self.target.groups.add(other)
+        response = self.patch_target(
+            {"groups": [group_url(mine), group_url(other)]}, client
+        )
+        self.assertEqual(response.status_code, 403, response.data)
+
+    def test_only_the_permissions_one_holds_can_be_given(self):
+        permission_url = lambda codename: (
+            f"http://testserver/api/permission/"
+            f"{Permission.objects.get(codename=codename).pk}/"
+        )
+        response = self.patch_target(
+            {"user_permissions": [permission_url("view_event")]}
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("user_permissions", response.data)
+
+        response = self.patch_target(
+            {"user_permissions": [permission_url("view_user")]}
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+
+    def test_a_user_administrator_cannot_edit_or_delete_a_superuser(self):
+        self.admin.user_permissions.add(Permission.objects.get(codename="delete_user"))
+        client = client_for(User.objects.get(pk=self.admin.pk))
+        response = client.patch(
+            f"/api/user/{self.superuser.pk}/", {"first_name": "x"}, format="json"
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(
+            client.delete(f"/api/user/{self.superuser.pk}/").status_code, 403
+        )
+        self.assertTrue(User.objects.filter(pk=self.superuser.pk).exists())
+        self.assertEqual(client.delete(f"/api/user/{self.target.pk}/").status_code, 204)
+
+    def test_a_user_beyond_reach_is_not_deleted_either(self):
+        self.admin.user_permissions.add(Permission.objects.get(codename="delete_user"))
+        client = client_for(User.objects.get(pk=self.admin.pk))
+        staff = user_with("staffer")
+        staff.is_staff = True
+        staff.save()
+        # holds something the administrator does not
+        permitted = user_with("permitted", "view_event")
+        for user in (staff, permitted):
+            with self.subTest(user=user.username):
+                response = client.delete(f"/api/user/{user.pk}/")
+                self.assertEqual(response.status_code, 403, response.data)
+                self.assertTrue(User.objects.filter(pk=user.pk).exists())
+        response = client_for(self.superuser).delete(f"/api/user/{staff.pk}/")
+        self.assertEqual(response.status_code, 204)
+
+    def test_the_admin_site_follows_the_same_rule(self):
+        # The admin site lets a staff member with change_user edit any user:
+        # as a non-superuser they can neither touch a superuser nor the flags,
+        # groups and permissions of anybody
+        self.admin.is_staff = True
+        self.admin.save()
+        user_admin = admin.site._registry[User]
+        request = RequestFactory().get("/api/admin/ngen/user/")
+        request.user = self.admin
+        self.assertFalse(user_admin.has_change_permission(request, self.superuser))
+        self.assertFalse(user_admin.has_delete_permission(request, self.superuser))
+        self.assertTrue(user_admin.has_change_permission(request, self.target))
+        for field in ("is_superuser", "is_staff", "groups", "user_permissions"):
+            self.assertIn(field, user_admin.get_readonly_fields(request, self.target))
+        request.user = self.superuser
+        self.assertTrue(user_admin.has_change_permission(request, self.superuser))
+        self.assertNotIn("is_superuser", user_admin.get_readonly_fields(request))
+        # through the site itself: a superuser is shown read-only, since the
+        # administrator may view users, and is not saved; the flags of a user
+        # within reach are not in the form
+        web = APIClient()
+        web.force_login(self.admin)
+        page = f"/api/admin/ngen/user/{self.superuser.pk}/change/"
+        response = web.get(page)
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, 'name="_save"')
+        self.assertEqual(web.post(page, {"is_superuser": "on"}).status_code, 403)
+        response = web.get(f"/api/admin/ngen/user/{self.target.pk}/change/")
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'name="_save"')
+        self.assertNotContains(response, 'name="is_superuser"')
+        self.assertNotContains(response, 'name="groups"')
+
+    def test_a_grant_is_logged(self):
+        group = Group.objects.create(name="Granted")
+        self.admin.groups.add(group)
+        response = self.patch_target(
+            {"groups": [f"http://testserver/api/groups/{group.pk}/"]}
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        entries = LogEntry.objects.get_for_object(self.target)
+        self.assertTrue(
+            any("groups" in (entry.changes or "") for entry in entries), entries
+        )
+
+    def test_a_superuser_still_grants_everything(self):
+        client = client_for(self.superuser)
+        response = self.patch_target({"is_superuser": True, "is_staff": True}, client)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.target.refresh_from_db()
+        self.assertTrue(self.target.is_superuser)
+
+    def test_the_api_key_is_written_but_not_read_back(self):
+        response = self.patch_target({"api_key": "k-123"})
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("api_key", response.data)
+        self.assertNotIn(
+            "api_key", self.client.get(f"/api/user/{self.target.pk}/").data
+        )
+        self.assertNotIn("api_key", self.client.get("/api/user/").data["results"][0])
+        self.target.refresh_from_db()
+        self.assertEqual(self.target.api_key, "k-123")
+
+    def test_a_new_password_closes_the_open_sessions(self):
+        refresh = RefreshToken.for_user(self.target)
+        response = self.patch_target({"password": "Another1!x"})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertTrue(is_revoked(refresh))
+
+    def test_changing_the_own_password_keeps_the_session_that_did_it(self):
+        client, mine = session_client(self.admin)
+        other = RefreshToken.for_user(self.admin)
+        response = client.patch(
+            f"/api/user/{self.admin.pk}/", {"password": "Another1!x"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertFalse(is_revoked(mine))
+        self.assertTrue(is_revoked(other))
+
+    def test_a_renewed_session_is_still_the_one_that_is_kept(self):
+        # Through the token endpoints, as the browser does: the cookie comes
+        # back rotated and the access token names the rotated session
+        client = APIClient()
+        response = client.post(
+            "/api/ctoken/", {"username": "useradmin", "password": "Secret1!x"}
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        first = RefreshToken(client.cookies["refresh_token"].value)
+        response = client.post("/api/ctoken/refresh/")
+        self.assertEqual(response.status_code, 200, response.data)
+        renewed = RefreshToken(client.cookies["refresh_token"].value)
+        self.assertNotEqual(first["jti"], renewed["jti"])
+        other = RefreshToken.for_user(self.admin)
+
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {response.data['access']}")
+        client.cookies.clear()
+        response = client.patch(
+            f"/api/user/{self.admin.pk}/", {"password": "Another1!x"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertFalse(is_revoked(renewed))
+        self.assertTrue(is_revoked(first))
+        self.assertTrue(is_revoked(other))
+
+    def test_a_user_beyond_reach_is_not_edited_at_all(self):
+        # Whoever holds something the actor does not is out of reach: taking
+        # it away, or setting their password or key, would hand the account
+        # over; so would changing the email an identity provider matches
+        staff = user_with("staffer")
+        staff.is_staff = True
+        staff.save()
+        grouped = user_with("grouped")
+        grouped.groups.add(Group.objects.create(name="Elsewhere"))
+        permitted = user_with("permitted", "delete_user")
+        edits = (
+            {"password": "Another1!x"},
+            {"api_key": "k-new"},
+            {"is_staff": False},
+            {"groups": []},
+            {"user_permissions": []},
+            {"is_active": False},
+            {"email": "mine@evil.test"},
+            {"first_name": "x"},
+        )
+        for user in (staff, grouped, permitted):
+            for data in edits:
+                with self.subTest(user=user.username, field=list(data)[0]):
+                    response = self.client.patch(
+                        f"/api/user/{user.pk}/", data, format="json"
+                    )
+                    self.assertEqual(response.status_code, 403, response.data)
+        # a user within reach, and a superuser, as before
+        response = self.patch_target({"password": "Another1!x"})
+        self.assertEqual(response.status_code, 200, response.data)
+        response = client_for(self.superuser).patch(
+            f"/api/user/{staff.pk}/", {"password": "Another1!x"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+
+    def test_an_entry_logged_before_the_upgrade_is_redacted_when_read(self):
+        from django.contrib.contenttypes.models import ContentType
+
+        entry = LogEntry.objects.create(
+            content_type=ContentType.objects.get_for_model(User),
+            object_pk=str(self.target.pk),
+            object_id=self.target.pk,
+            object_repr="target",
+            action=LogEntry.Action.UPDATE,
+            changes=json.dumps(
+                {
+                    "password": ["pbkdf2_sha256$old", "pbkdf2_sha256$new"],
+                    "api_key": ["k-old", "k-new"],
+                    "first_name": ["", "Logged"],
+                }
+            ),
+            actor=self.superuser,
+        )
+        reader = user_with("auditor", "view_user")
+        # two models are called logentry: the one of the audit log is meant
+        reader.user_permissions.add(
+            Permission.objects.get(
+                codename="view_logentry", content_type__app_label="auditlog"
+            )
+        )
+        for url in (f"/api/user/{self.target.pk}/audit/", f"/api/audit/{entry.pk}/"):
+            with self.subTest(url=url):
+                response = client_for(reader).get(url)
+                self.assertEqual(response.status_code, 200, response.data)
+                body = json.dumps(response.data)
+                self.assertNotIn("pbkdf2_sha256", body)
+                self.assertNotIn("k-old", body)
+                self.assertNotIn("k-new", body)
+                self.assertIn("password", body)
+                self.assertIn("Logged", body)
+
+    def test_the_migration_redacts_what_was_logged_before(self):
+        from django.contrib.contenttypes.models import ContentType
+
+        logged = {
+            "password": ["pbkdf2_sha256$old", "pbkdf2_sha256$new"],
+            "api_key": ["k-old", "k-new"],
+            "first_name": ["", "Logged"],
+        }
+        entry = LogEntry.objects.create(
+            content_type=ContentType.objects.get_for_model(User),
+            object_pk=str(self.target.pk),
+            object_id=self.target.pk,
+            object_repr="target",
+            action=LogEntry.Action.UPDATE,
+            changes=json.dumps(logged),
+            actor=self.superuser,
+        )
+        untouched = LogEntry.objects.create(
+            content_type=ContentType.objects.get_for_model(Group),
+            object_pk="1",
+            object_id=1,
+            object_repr="group",
+            action=LogEntry.Action.UPDATE,
+            changes=json.dumps({"password": ["not", "ours"]}),
+            actor=self.superuser,
+        )
+        migration = import_module("ngen.migrations.0044_redact_audit_secrets")
+        migration.redact_logged_secrets(apps, None)
+        entry.refresh_from_db()
+        self.assertEqual(
+            json.loads(entry.changes),
+            {
+                "password": ["********", "********"],
+                "api_key": ["********", "********"],
+                "first_name": ["", "Logged"],
+            },
+        )
+        untouched.refresh_from_db()
+        self.assertEqual(json.loads(untouched.changes), {"password": ["not", "ours"]})
+
+    def test_a_dict_of_changes_is_redacted_as_well(self):
+        # auditlog 3 keeps the changes in a JSONField and hands a dict over
+        from django.contrib.contenttypes.models import ContentType
+        from rest_framework.serializers import Serializer
+
+        from ngen.serializers.tools import AuditSerializer
+
+        entry = LogEntry.objects.create(
+            content_type=ContentType.objects.get_for_model(User),
+            object_pk=str(self.target.pk),
+            object_id=self.target.pk,
+            object_repr="target",
+            action=LogEntry.Action.UPDATE,
+            changes="{}",
+            actor=self.superuser,
+        )
+        changes = {"password": ["old", "new"], "first_name": ["", "Logged"]}
+        with patch.object(
+            Serializer, "to_representation", return_value={"changes": changes}
+        ):
+            data = AuditSerializer().to_representation(entry)
+        self.assertEqual(
+            data["changes"],
+            {"password": ["********", "********"], "first_name": ["", "Logged"]},
+        )
+
+    def test_the_audit_log_hides_the_hash_and_the_key(self):
+        self.patch_target(
+            {
+                "password": "Another1!x",
+                "api_key": "k-secret-123",
+                "first_name": "Logged",
+            }
+        )
+        self.target.refresh_from_db()
+        entries = LogEntry.objects.get_for_object(self.target)
+        self.assertTrue(entries.exists())
+        changes = " ".join(str(e.changes) for e in entries)
+        self.assertIn("Logged", changes)
+        self.assertIn("password", changes)
+        self.assertNotIn(self.target.password, changes)
+        self.assertNotIn("api_key", changes)
+        self.assertNotIn("et-123", changes)
+
+
+class TestOwnProfile(APITestCase):
+    fixtures = FIXTURES
+
+    def setUp(self):
+        self.user = user_with("me", "view_userprofile", "change_userprofile")
+        self.client = client_for(self.user)
+
+    def test_the_profile_does_not_set_its_own_priority(self):
+        before = self.user.priority_id
+        response = self.client.patch(
+            f"/api/profile/{self.user.pk}/",
+            {"priority": None, "first_name": "Me"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.priority_id, before)
+        self.assertEqual(self.user.first_name, "Me")
+
+    def test_changing_the_own_password_closes_the_other_sessions(self):
+        # As the browser does it: the access token of the session, no cookie
+        client, mine = session_client(self.user)
+        refresh = RefreshToken.for_user(self.user)
+        response = client.patch(
+            f"/api/profile/{self.user.pk}/",
+            {
+                "old_password": "Secret1!x",
+                "new_password1": "Another1!x",
+                "new_password2": "Another1!x",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertTrue(is_revoked(refresh))
+        self.assertFalse(is_revoked(mine))
+
+
+class TestAnalyzerSecrets(APITestCase):
+    fixtures = FIXTURES
+
+    def setUp(self):
+        self.client = client_for(User.objects.get(username="ngen"))
+        self.analyzer = Analyzer.objects.create(
+            name="kintun",
+            type="kintun",
+            config={"host": "kintun.test", "api_key": "s3cret"},
+        )
+
+    def test_the_credential_is_not_read_back(self):
+        data = self.client.get(f"/api/analyzer/{self.analyzer.pk}/").data
+        self.assertEqual(data["config"]["api_key"], "******")
+        self.assertEqual(data["config"]["host"], "kintun.test")
+        listed = self.client.get("/api/analyzer/").data["results"][0]
+        self.assertEqual(listed["config"]["api_key"], "******")
+
+    def test_sending_the_mask_back_keeps_the_stored_credential(self):
+        response = self.client.put(
+            f"/api/analyzer/{self.analyzer.pk}/",
+            {
+                "name": "kintun",
+                "type": "kintun",
+                "enabled": True,
+                "config": {"host": "other.test", "api_key": "******"},
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.analyzer.refresh_from_db()
+        self.assertEqual(self.analyzer.config["api_key"], "s3cret")
+        self.assertEqual(self.analyzer.config["host"], "other.test")
+
+    def test_a_new_credential_replaces_the_stored_one(self):
+        self.client.patch(
+            f"/api/analyzer/{self.analyzer.pk}/",
+            {"config": {"host": "kintun.test", "api_key": "new"}},
+            format="json",
+        )
+        self.analyzer.refresh_from_db()
+        self.assertEqual(self.analyzer.config["api_key"], "new")
+
+    def test_the_mask_is_not_stored_as_the_credential_of_another_type(self):
+        response = self.client.put(
+            f"/api/analyzer/{self.analyzer.pk}/",
+            {
+                "name": "kintun",
+                "type": "cortex",
+                "enabled": True,
+                "config": {"host": "cortex.test", "api_key": "******"},
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("api_key", response.data["config"])
+        self.analyzer.refresh_from_db()
+        self.assertEqual(self.analyzer.type, "kintun")
+
+    def test_changing_the_type_asks_for_the_config_of_the_new_one(self):
+        self.analyzer.config["basic_auth_password"] = "basic-s3cret"
+        self.analyzer.save()
+        response = self.client.patch(
+            f"/api/analyzer/{self.analyzer.pk}/", {"type": "cortex"}, format="json"
+        )
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn("config", response.data)
+        self.assertNotIn("basic-s3cret", json.dumps(response.data))
+        self.analyzer.refresh_from_db()
+        self.assertEqual(self.analyzer.type, "kintun")
+        # with a config of its own the type changes
+        response = self.client.patch(
+            f"/api/analyzer/{self.analyzer.pk}/",
+            {"type": "cortex", "config": {"host": "cortex.test", "api_key": "c-1"}},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertNotIn("basic_auth_password", response.data["config"])
+
+    def test_a_patch_without_config_keeps_it(self):
+        response = self.client.patch(
+            f"/api/analyzer/{self.analyzer.pk}/", {"enabled": False}, format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.analyzer.refresh_from_db()
+        self.assertEqual(self.analyzer.config["api_key"], "s3cret")
+
+    def test_an_empty_credential_is_not_masked(self):
+        analyzer = Analyzer.objects.create(
+            name="plain", type="kintun", config={"host": "kintun.test"}
+        )
+        data = self.client.get(f"/api/analyzer/{analyzer.pk}/").data
+        self.assertNotIn("api_key", data["config"])
+
+    def test_the_audit_log_does_not_hold_the_config(self):
+        self.client.patch(
+            f"/api/analyzer/{self.analyzer.pk}/",
+            {"config": {"host": "kintun.test", "api_key": "s3cret-2"}},
+            format="json",
+        )
+        entries = LogEntry.objects.get_for_object(self.analyzer)
+        self.assertTrue(entries.exists())
+        changes = " ".join(str(e.changes) for e in entries)
+        self.assertIn("kintun", changes)
+        self.assertNotIn("s3cret", changes)
+
+
+class TestEnvironmentSecrets(SimpleTestCase):
+    def test_credentials_of_connection_urls_are_masked(self):
+        self.assertEqual(
+            mask_secrets("redis://default:s3cret@ngen-redis:6379/0"),
+            "redis://default:******@ngen-redis:6379/0",
+        )
+        self.assertEqual(
+            mask_secrets("redis://ngen-redis:6379/0"), "redis://ngen-redis:6379/0"
+        )
+        self.assertEqual(
+            mask_secrets("redis://:s3cret@ngen-redis:6379/0"),
+            "redis://:******@ngen-redis:6379/0",
+        )
+        self.assertEqual(
+            mask_secrets({"host": "ngen-redis", "password": "s3cret", "port": 6379}),
+            {"host": "ngen-redis", "password": "******", "port": 6379},
+        )
+        self.assertEqual(
+            mask_secrets(["a", {"token": "t"}]), ["a", {"token": "******"}]
+        )
+        self.assertEqual(mask_secrets(True), True)
+        # a password with an "@" in it, and more than one url in a value
+        self.assertEqual(
+            mask_secrets("redis://u:p@ss@ngen-redis:6379/0"),
+            "redis://u:******@ngen-redis:6379/0",
+        )
+        self.assertEqual(
+            mask_secrets("amqp://a:b@one/, amqp://c:d@two:5672/v"),
+            "amqp://a:******@one/, amqp://c:******@two:5672/v",
+        )
+        self.assertEqual(mask_secrets("no url here"), "no url here")
+        # "," and ";" in a password, and after a list separator
+        self.assertEqual(
+            mask_secrets("redis://u:p,s;s@ngen-redis:6379/0"),
+            "redis://u:******@ngen-redis:6379/0",
+        )
+        self.assertEqual(
+            mask_secrets("redis://one:6379/0;redis://u:p,w@two:6379/0"),
+            "redis://one:6379/0;redis://u:******@two:6379/0",
+        )
+
+
+class TestEnvironmentSettingsEndpoint(APITestCase):
+    fixtures = FIXTURES
+
+    def test_the_broker_password_is_not_shown(self):
+        user = user_with("configurer", "view_constance")
+        environ = {"CELERY_BROKER_URL": "redis://default:s3cret@ngen-redis:6379/0"}
+        with patch.dict(
+            "ngen.utils.project_settings.ENVIRON_CONFIG", environ, clear=True
+        ):
+            response = client_for(user).get("/api/constance/CELERY_BROKER_URL/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertNotIn("s3cret", str(response.data))
+        self.assertIn("******", str(response.data))
