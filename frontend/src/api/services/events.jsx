@@ -2,6 +2,7 @@ import apiInstance from "../api";
 import { COMPONENT_URL, PAGE } from "../../config/constant";
 import setAlert from "../../utils/setAlert";
 import i18next from "i18next";
+import { isNetworkAdminUrl } from "../../utils/solvedMark";
 
 const getEvents = (currentPage, filters, order, asNetworkAdmin) => {
   //el parametro es para completar la url con el numero de pagina
@@ -144,23 +145,28 @@ const getQueryEvent = async () => {
   return dicEvents;
 };
 
-const markSolved = (uuid) => {
-  // Example path: /api/event/marksolved/<UUID>
-  //el parametro es para completar la url con el numero de pagina
-  let messageSuccess = i18next.t("ngen.edit.event.success");
-  let messageError = i18next.t("ngen.edit.event.error");
+// The solved mark goes through the API the event was read from: the one of the
+// network admins for their events, the one of the analysts otherwise
+const solvedMarkUrl = (event, action) =>
+  `${isNetworkAdminUrl(event.url) ? COMPONENT_URL.networkadminEvent : COMPONENT_URL.event}${action}/${event.uuid}/`;
 
+const solvedMarkRequest = (event, action, messageSuccess, messageError) => {
   return apiInstance
-    .post(`${COMPONENT_URL.event}marksolved/${uuid}/`)
+    .post(solvedMarkUrl(event, action))
     .then((response) => {
-      setAlert(messageSuccess, "success", "event");
+      setAlert(i18next.t(messageSuccess), "success", "event");
       return response;
     })
     .catch((error) => {
-      setAlert(messageError, "error", "event");
+      setAlert(error?.response?.data?.detail || i18next.t(messageError), "error", "event");
       return Promise.reject(error);
     });
 };
+
+const unmarkSolved = (event) =>
+  solvedMarkRequest(event, "unmarksolved", "ngen.event.solved.unmark.success", "ngen.event.solved.unmark.error");
+
+const markSolved = (event) => solvedMarkRequest(event, "marksolved", "ngen.event.solved.mark.success", "ngen.event.solved.mark.error");
 
 const simulateEvent = (formData) => {
   let messageSuccess = i18next.t("ngen.event.simulate.event.success");
@@ -178,4 +184,18 @@ const simulateEvent = (formData) => {
     });
 };
 
-export { getEvents, postEvent, putEvent, deleteEvent, mergeEvent, getEvent, getAllEvents, getListEvents, patchEvent, markSolved, getQueryEvent, simulateEvent };
+export {
+  getEvents,
+  postEvent,
+  putEvent,
+  deleteEvent,
+  mergeEvent,
+  getEvent,
+  getAllEvents,
+  getListEvents,
+  patchEvent,
+  markSolved,
+  unmarkSolved,
+  getQueryEvent,
+  simulateEvent
+};

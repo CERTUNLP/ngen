@@ -11,7 +11,9 @@ import DateShowField from "components/Field/DateShowField";
 import TagContainer from "components/Badges/TagContainer";
 import { useTranslation } from "react-i18next";
 import UuidField from "components/Field/UuidField";
-import { markSolved } from "api/services/events"; 
+import { markSolved, unmarkSolved } from "api/services/events";
+import SolvedBadge from "components/Badges/SolvedBadge";
+import { eventSolvedAction } from "utils/solvedMark";
 import {
   QueryClient,
   QueryClientProvider,
@@ -65,6 +67,7 @@ const TableEvents = ({
   const [isCheckAll, setIsCheckAll] = useState(false);
   const [list, setList] = useState([]);
   const [showFullUuid, setShowFullUuid] = useState(false);
+  const [changingSolved, setChangingSolved] = useState(false);
   const { t } = useTranslation();
   const navigate = useNavigate();
 
@@ -89,15 +92,21 @@ const TableEvents = ({
     setRemove(true);
   };
 
-  const buttonMarkSolved = (event) => {
-    markSolved(event.uuid)
+  // Marks the event as solved, or takes the mark away. One request at a time:
+  // the buttons are disabled while it is on its way
+  const changeSolvedMark = (event, request) => {
+    if (changingSolved) return;
+    setChangingSolved(true);
+    request(event)
       .then((response) => {
-        setRefresh(response);
+        if (setRefresh) setRefresh(response);
       })
       .catch((error) => {
-        console.log(error);
-      }
-    );
+        console.error(error);
+      })
+      .finally(() => {
+        setChangingSolved(false);
+      });
   };
 
   const handleDelete = () => {
@@ -287,6 +296,7 @@ const TableEvents = ({
                   )}
                   <td>
                     <CidrContactTooltip address_value={event.address_value} />
+                    <SolvedBadge solvedDate={event.solved_date} recurrences={event.solved_recurrences} solvedBy={event.solved_by} />
                   </td>
                   {!disableTlp && (
                     <td>
@@ -378,10 +388,21 @@ const TableEvents = ({
                       ) : (
                         <CrudButton type="plus" to={basePath + "/templates/create"} state={event} checkPermRoute disabled={event.case} />
                       )}
-                      {disableMarkSolved ? (
-                        ""
-                      ) : (
-                        <CrudButton type="check" permissions={"can_mark_event_as_solved"} disabled={event?.tags?.includes("solved")} onClick={() => buttonMarkSolved(event)} />
+                      {!disableMarkSolved && eventSolvedAction(event) === "mark" && (
+                        <CrudButton
+                          type="solve"
+                          permissions="can_mark_event_as_solved"
+                          disabled={changingSolved}
+                          onClick={() => changeSolvedMark(event, markSolved)}
+                        />
+                      )}
+                      {!disableMarkSolved && eventSolvedAction(event) === "unmark" && (
+                        <CrudButton
+                          type="unsolve"
+                          permissions="can_mark_event_as_solved"
+                          disabled={changingSolved}
+                          onClick={() => changeSolvedMark(event, unmarkSolved)}
+                        />
                       )}
                     </td>
                   ) : (

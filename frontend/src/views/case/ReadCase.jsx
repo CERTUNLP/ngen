@@ -14,10 +14,13 @@ import CrudButton from "components/Button/CrudButton";
 import LetterFormat from "components/LetterFormat";
 import DateShowField from "components/Field/DateShowField";
 import AuditModal from "views/audits/components/AuditModal";
+import { SolvedEventsBadge } from "components/Badges/SolvedBadge";
 
 const ReadCase = ({ routeParams, useLocalStorage=false }) => {
   const basePath = routeParams?.basePath || "";
   const [caseItem, setCaseItem] = useState(null);
+  // Changes when an event of the case is marked or unmarked as solved
+  const [refresh, setRefresh] = useState(null);
   const [buttonReturn] = useState(localStorage.getItem("button return"));
 
   const [assigned, setAssigned] = useState("");
@@ -74,7 +77,7 @@ const ReadCase = ({ routeParams, useLocalStorage=false }) => {
         .catch((error) => console.log(error));
     }
     // No necesitas el 'else' porque si 'caseUrl' no existe, no se hará la petición.
-  }, [caseUrl]);
+  }, [caseUrl, refresh]);
 
   useEffect(() => {
     if (caseItem !== null) {
@@ -396,8 +399,10 @@ const ReadCase = ({ routeParams, useLocalStorage=false }) => {
                       <td>
                         <DateShowField value={caseItem?.modified} asFormControl />
                       </td>
-                      <td></td>
-                      <td></td>
+                      <td>{t("ngen.case.events_solved.label")}</td>
+                      <td>
+                        {caseItem.events_total ? <SolvedEventsBadge solved={caseItem.events_solved} total={caseItem.events_total} /> : "-"}
+                      </td>
                     </tr>
                   </tbody>
                 </Table>
@@ -438,6 +443,8 @@ const ReadCase = ({ routeParams, useLocalStorage=false }) => {
               disableColumnCase={true}
               basePath={basePath}
               loading={loadingEvents}
+              enableMarkSolved={true}
+              setRefresh={setRefresh}
             />
 
             <Card>

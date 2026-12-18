@@ -1,6 +1,9 @@
+from django.http import Http404
 from django.shortcuts import get_object_or_404
 import django_filters
 from django.contrib.contenttypes.models import ContentType
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from django.db.models import Count, Subquery, OuterRef, Value
 from django.utils.translation import gettext_lazy
 from rest_framework import filters, viewsets, status, mixins
@@ -97,6 +100,7 @@ class EventViewSet(BaseCommunicationChannelsViewSet):
     # Mapeo de permisos por acción
     action_permissions = {
         "mark_solved": "ngen.can_mark_event_as_solved",
+        "unmark_solved": "ngen.can_mark_event_as_solved",
         "retest_event": "ngen.can_retest_event",
         "simulate_event": "ngen.add_event",  # use create event permission for simulate action
         "import_playbook_tasks": "ngen.add_todotask",
@@ -121,6 +125,32 @@ class EventViewSet(BaseCommunicationChannelsViewSet):
 
         return Response({"imported": imported}, status=status.HTTP_200_OK)
 
+    def get_queryset(self):
+        return models.Event.with_solved_recurrences(
+            super().get_queryset()
+        ).prefetch_related("solved_marks__user", "solved_marks__contact")
+
+    def solved_mark_event(self, request, uuid):
+        """
+        The event of a solved mark action, locked, or the response that
+        refuses it: only the events the user may mark (every event for whoever
+        may edit them, the ones of their networks for a network admin), and
+        never a merged one, which the event it was merged into stands for.
+        """
+        event = get_object_or_404(models.Event.objects.select_for_update(), uuid=uuid)
+        if not models.Event.solvable_by(request.user).filter(pk=event.pk).exists():
+            return None, Response(
+                {"detail": gettext_lazy("User is not a contact of the network")},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        try:
+            event.check_solved_mark_holder()
+        except DjangoValidationError as error:
+            return None, Response(
+                {"detail": error.messages[0]}, status=status.HTTP_400_BAD_REQUEST
+            )
+        return event, None
+
     @action(
         detail=False,
         methods=["post"],
@@ -128,34 +158,60 @@ class EventViewSet(BaseCommunicationChannelsViewSet):
         url_name="mark_solved",
         permission_classes=[ActionPermission],
     )
+    @transaction.atomic
     def mark_solved(self, request, uuid=None):
         """
-        Action to mark an event as solved.
-        Example path: /api/event/marksolved/<UUID>
+        Marks an event as solved `/event/marksolved/<UUID>/`. The mark lives
+        on the event and stands for the events merged into it.
         """
+        event, refusal = self.solved_mark_event(request, uuid)
+        if refusal:
+            return refusal
 
-        event = get_object_or_404(models.Event, uuid=uuid)
-        user = request.user
-        contact = None
-        if not user.is_superuser:
-            # an event without a network has no contacts to be one of
-            if event.network is not None:
-                contact = event.network.contacts.filter(users=user).first()
+        marked = event.mark_as_solved(
+            user=request.user, contact=event.solved_by_contact(request.user)
+        )
 
-            if not contact:
-                return Response(
-                    {"detail": "User is not a contact of the network"},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
-
-        mark = event.mark_as_solved(user=user, contact=contact)
-
-        if mark:
-            return Response(
-                {"detail": "Event marked as solved"}, status=status.HTTP_200_OK
-            )
         return Response(
-            {"detail": "Event already marked as solved"}, status=status.HTTP_200_OK
+            {
+                "detail": (
+                    gettext_lazy("Event marked as solved")
+                    if marked
+                    else gettext_lazy("Event already marked as solved")
+                ),
+                "solved_date": event.solved_date,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path="unmarksolved/(?P<uuid>[a-f0-9-]+)",
+        url_name="unmark_solved",
+        permission_classes=[ActionPermission],
+    )
+    @transaction.atomic
+    def unmark_solved(self, request, uuid=None):
+        """
+        Takes the solved mark from an event `/event/unmarksolved/<UUID>/`.
+        """
+        event, refusal = self.solved_mark_event(request, uuid)
+        if refusal:
+            return refusal
+
+        unmarked = event.unmark_as_solved()
+
+        return Response(
+            {
+                "detail": (
+                    gettext_lazy("Event no longer marked as solved")
+                    if unmarked
+                    else gettext_lazy("Event was not marked as solved")
+                ),
+                "solved_date": event.solved_date,
+            },
+            status=status.HTTP_200_OK,
         )
 
     @action(
@@ -358,9 +414,11 @@ class NetworkAdminEventViewSet(WithoutCommunicationChannels, EventViewSet):
     }
 
     def get_queryset(self):
-        queryset = super().get_queryset()
+        # Not super(): the recurrences of a network admin are only the ones
+        # of their networks, as the children their serializer tells
         user = self.request.user
-        return queryset.filter(network__contacts__users=user).distinct()
+        queryset = models.Event.objects.filter(network__contacts__users=user)
+        return models.Event.with_solved_recurrences(queryset.distinct(), user=user)
 
 
 class CaseViewSet(BaseCommunicationChannelsViewSet):
@@ -388,6 +446,61 @@ class CaseViewSet(BaseCommunicationChannelsViewSet):
     serializer_class = serializers.CaseSerializer
     permission_classes = [CustomModelPermissions]
 
+    action_permissions = {
+        "mark_solved": "ngen.can_mark_event_as_solved",
+        "unmark_solved": "ngen.can_mark_event_as_solved",
+    }
+
+    def get_queryset(self):
+        return models.Case.with_solved_events(super().get_queryset())
+
+    def solved_mark_case(self, pk):
+        """
+        The case of a solved mark action, locked. A user who may not mark
+        any of its events gets the 404 of a case that does not exist: the
+        answer would otherwise tell how many events a case of others holds.
+        """
+        case = get_object_or_404(models.Case.objects.select_for_update(), pk=pk)
+        if not case.solvable_events(self.request.user).exists():
+            # Only whoever lists every case is told that it has nothing to mark
+            if not self.request.user.has_perm("ngen.view_case"):
+                raise Http404
+        return case
+
+    @action(
+        methods=["POST"],
+        detail=True,
+        url_path="marksolved",
+        url_name="mark_solved",
+        permission_classes=[ActionPermission],
+    )
+    @transaction.atomic
+    def mark_solved(self, request, pk=None):
+        """
+        Marks as solved the events of the case the user may mark
+        `/case/<pk>/marksolved/`: all of them for whoever may edit events,
+        the ones of their networks for a network admin. The rest are left
+        alone and counted in `skipped`. The case itself is not modified.
+        """
+        case = self.solved_mark_case(pk)
+        return Response(case.mark_events_as_solved(request.user))
+
+    @action(
+        methods=["POST"],
+        detail=True,
+        url_path="unmarksolved",
+        url_name="unmark_solved",
+        permission_classes=[ActionPermission],
+    )
+    @transaction.atomic
+    def unmark_solved(self, request, pk=None):
+        """
+        Takes the solved mark from the events of the case the user may mark
+        `/case/<pk>/unmarksolved/`.
+        """
+        case = self.solved_mark_case(pk)
+        return Response(case.unmark_events_as_solved(request.user))
+
 
 class NetworkAdminCaseViewSet(WithoutCommunicationChannels, CaseViewSet):
     serializer_class = serializers.NetworkAdminCaseSerializer
@@ -412,9 +525,11 @@ class NetworkAdminCaseViewSet(WithoutCommunicationChannels, CaseViewSet):
     }
 
     def get_queryset(self):
-        queryset = super().get_queryset()
+        # Not super(): what a network admin is told of a case is counted
+        # over the events of their networks
         user = self.request.user
-        return queryset.filter(events__network__contacts__users=user).distinct()
+        queryset = models.Case.objects.filter(events__network__contacts__users=user)
+        return models.Case.with_solved_events(queryset.distinct(), user=user)
 
 
 class CaseTemplateViewSet(viewsets.ModelViewSet):

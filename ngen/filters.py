@@ -2,6 +2,7 @@
 """
 Filters for ngen models.
 """
+
 import operator
 import re
 from functools import reduce
@@ -179,11 +180,33 @@ class EventFilter(BaseFilter, NgenAddressModelFilter):
         - uuid (exact)
         - inherits NgenAddressModelFilter
         - template_id (exact)
+        - solved (boolean)
+        - solved_recurrences (boolean)
     """
 
     template_id = django_filters.NumberFilter(
         label="Template id", method="filter_by_template_id"
     )
+    solved = django_filters.BooleanFilter(label="Solved", method="filter_by_solved")
+    solved_recurrences = django_filters.BooleanFilter(
+        label="Solved with recurrences", method="filter_by_solved_recurrences"
+    )
+
+    def filter_by_solved(self, queryset, name, value):
+        """
+        Filter the events marked as solved, or the ones that are not.
+        """
+        return queryset.filter(solved_date__isnull=not value)
+
+    def filter_by_solved_recurrences(self, queryset, name, value):
+        """
+        Filter the events marked as solved that got detections after the mark
+        (true), or the rest (false). Expects the queryset of the view, which
+        annotates solved_recurrences_count.
+        """
+        if value:
+            return queryset.filter(solved_recurrences_count__gt=0)
+        return queryset.filter(solved_recurrences_count=0)
 
     def filter_by_template_id(self, queryset, name, value):
         """

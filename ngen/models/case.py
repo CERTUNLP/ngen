@@ -15,7 +15,8 @@ from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.core.mail import DNS_NAME
 from django.db import models
-from django.db.models import Q
+from django.db.models import Count, OuterRef, Q, Subquery
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from django.utils.translation import gettext_lazy
 from django_lifecycle import (
@@ -296,6 +297,89 @@ class Case(
                 or old.state.solved != self.state.solved
             ):
                 self.communicate_update()
+
+    def solvable_events(self, user):
+        """
+        The events of the case the user may mark as solved.
+        """
+        return Event.solvable_by(user, self.events.filter(parent__isnull=True))
+
+    def mark_events_as_solved(self, user):
+        """
+        Marks as solved the events of the case the user may mark, and only
+        those. The case itself is not touched: neither its state, nor its
+        dates, nor a notification.
+        """
+        result = {"marked": 0, "already_solved": 0}
+        events = self.solvable_events(user)
+        for event in events.select_for_update(of=("self",)):
+            marked = event.mark_as_solved(
+                user=user, contact=event.solved_by_contact(user)
+            )
+            result["marked" if marked else "already_solved"] += 1
+        result["skipped"] = self.events.count() - events.count()
+        return result
+
+    def unmark_events_as_solved(self, user):
+        """
+        Takes the solved mark from the events of the case the user may mark.
+        """
+        result = {"unmarked": 0, "not_solved": 0}
+        events = self.solvable_events(user)
+        for event in events.select_for_update(of=("self",)):
+            unmarked = event.unmark_as_solved()
+            result["unmarked" if unmarked else "not_solved"] += 1
+        result["skipped"] = self.events.count() - events.count()
+        return result
+
+    @classmethod
+    def with_solved_events(cls, queryset, user=None):
+        """
+        Annotates `events_total_count` and `events_solved_count`: the events
+        of the case and how many of them are marked as solved. With a user,
+        only the events of the networks the user is a contact of.
+        """
+        events = Event.objects.filter(case=OuterRef("pk"))
+        if user is not None:
+            events = events.filter(
+                pk__in=Event.objects.filter(network__contacts__users=user).values("pk")
+            )
+
+        def count(events):
+            return Coalesce(
+                Subquery(
+                    events.order_by()
+                    .values("case")
+                    .annotate(total=Count("pk"))
+                    .values("total")
+                ),
+                0,
+            )
+
+        return queryset.annotate(
+            events_total_count=count(events),
+            events_solved_count=count(events.filter(solved_date__isnull=False)),
+        )
+
+    def solved_events_summary(self, user=None):
+        """
+        (solved, total) events of the case, of the networks of the user when
+        one is given. Uses the annotations of with_solved_events when the
+        case comes with them.
+        """
+        total = getattr(self, "events_total_count", None)
+        solved = getattr(self, "events_solved_count", None)
+        if total is None or solved is None:
+            events = self.events.all()
+            if user is not None:
+                events = events.filter(
+                    pk__in=Event.objects.filter(network__contacts__users=user).values(
+                        "pk"
+                    )
+                )
+            total = events.count()
+            solved = events.filter(solved_date__isnull=False).count()
+        return solved, total
 
     def merge(self, child: "Case", save_child: bool = True):
         super().merge(child, save_child)
@@ -633,6 +717,16 @@ class Event(
             "If true, this event will not be automatically merged with other events even if they have the same taxonomy, feed, cidr and domain. Can be merged manually with any event."
         ),
     )
+    solved_date = models.DateTimeField(
+        null=True,
+        blank=True,
+        default=None,
+        db_index=True,
+        editable=False,
+        help_text=gettext_lazy(
+            "When the event was marked as solved, empty while it is not. The mark belongs to the event that stands for its merged ones."
+        ),
+    )
 
     objects = EventManager()
 
@@ -915,15 +1009,114 @@ class Event(
     def get_team_and_assigned_contacts(self):
         return self.case.get_team_and_assigned_contacts() if self.case else []
 
+    @classmethod
+    def solvable_by(cls, user, queryset=None):
+        """
+        The events the user may mark as solved or take the mark from: every
+        event for whoever may edit events (an analyst), and the events of the
+        networks the user is a contact of for anyone else (a network admin),
+        the same ones the network admin API lets them see.
+        """
+        queryset = cls.objects.all() if queryset is None else queryset
+        if user.is_superuser or user.has_perm("ngen.change_event"):
+            return queryset
+        return queryset.filter(
+            pk__in=cls.objects.filter(network__contacts__users=user).values("pk")
+        )
+
+    @classmethod
+    def with_solved_recurrences(cls, queryset, user=None):
+        """
+        Annotates `solved_recurrences_count`: the detections merged into the
+        event after it was marked as solved. With a user, only the ones of
+        the networks the user is a contact of are counted.
+        """
+        recurrences = cls.objects.filter(
+            parent=OuterRef("pk"), created__gt=OuterRef("solved_date")
+        )
+        if user is not None:
+            recurrences = recurrences.filter(
+                pk__in=cls.objects.filter(network__contacts__users=user).values("pk")
+            )
+        recurrences = (
+            recurrences.order_by()
+            .values("parent")
+            .annotate(total=Count("pk"))
+            .values("total")
+        )
+        return queryset.annotate(
+            solved_recurrences_count=Coalesce(Subquery(recurrences), 0)
+        )
+
+    @property
+    def solved_recurrences(self):
+        """
+        Detections merged into the event after it was marked as solved.
+        """
+        if not self.pk or not self.solved_date:
+            return 0
+        annotated = getattr(self, "solved_recurrences_count", None)
+        if annotated is not None:
+            return annotated
+        return self.children.filter(created__gt=self.solved_date).count()
+
+    def solved_by_contact(self, user):
+        """
+        The contact of the network of the event the user marks it as, None
+        for a user who is not one of them (an analyst).
+        """
+        if self.network is None:
+            return None
+        return self.network.contacts.filter(users=user).first()
+
+    def check_solved_mark_holder(self):
+        """
+        The mark belongs to the event that stands for its merged ones, and a
+        merged event cannot be modified.
+        """
+        if self.parent_id is not None:
+            raise ValidationError(
+                {
+                    "parent": gettext_lazy(
+                        "A merged event is not marked as solved on its own: the mark belongs to the event it was merged into."
+                    )
+                }
+            )
+
     def mark_as_solved(self, user=None, contact=None, contact_info=None):
-        mark, _ = ngen.models.SolvedMark.objects.get_or_create(
-            event=self,
-            defaults={"user": user, "contact": contact, "contact_info": contact_info},
+        """
+        Marks the event as solved. Nothing is written on its merged events:
+        the event stands for them. Returns False when it already was.
+        """
+        self.check_solved_mark_holder()
+        if self.solved_date:
+            return False
+        # A mark left without its date tells who marked it before: the new
+        # one replaces it
+        for mark in self.solved_marks.all():
+            mark.delete()
+        ngen.models.SolvedMark.objects.create(
+            event=self, user=user, contact=contact, contact_info=contact_info
         )
         self.tags.add("solved")
-        # update modified date
+        self.solved_date = timezone.now()
+        # save() and not update(): the change has to reach the audit log
         self.save()
-        return mark
+        return True
+
+    def unmark_as_solved(self):
+        """
+        Takes the solved mark from the event. Returns False when it had none.
+        """
+        self.check_solved_mark_holder()
+        if not self.solved_date:
+            return False
+        for mark in self.solved_marks.all():
+            mark.delete()
+        self.tags.remove("solved")
+        self.solved_date = None
+        self.save()
+        return True
 
     @staticmethod
     def export_events_to_zip(events):
