@@ -1,6 +1,7 @@
 from django.shortcuts import get_object_or_404
 import django_filters
 from django.contrib.contenttypes.models import ContentType
+from django.db import transaction
 from django.db.models import Count, Subquery, OuterRef, Value
 from django.utils.translation import gettext_lazy
 from rest_framework import filters, viewsets, status, mixins
@@ -376,10 +377,80 @@ class NetworkAdminCaseViewSet(CaseViewSet):
         "DELETE": ["ngen.delete_case_network_admin"],
     }
 
+    action_permissions = {
+        "solve": "ngen.solve_case_network_admin",
+    }
+
     def get_queryset(self):
         queryset = super().get_queryset()
         user = self.request.user
-        return queryset.filter(events__network__contacts__users=user).distinct()
+        return (
+            queryset.filter(events__network__contacts__users=user)
+            .select_related("state")
+            .distinct()
+        )
+
+    @action(
+        methods=["POST"],
+        detail=True,
+        url_path="solve",
+        url_name="solve",
+        permission_classes=[ActionPermission],
+    )
+    def solve(self, request, pk=None):
+        """
+        Moves a case of the networks of the user to a solved state
+        `/networkadmin/case/<pk>/solve/`.
+
+        The case has to be theirs alone: one that also holds events of a
+        network they are not a contact of is not theirs to solve. The state
+        is the solved one the workflow allows from the current state, so the
+        transition, the dates and the notifications are the ones of any other
+        change of state.
+        """
+        # 404 for a case that is not within the networks of the user
+        visible_case = self.get_object()
+        user = request.user
+
+        with transaction.atomic():
+            # The row is locked so two requests do not solve (and notify) twice
+            case = models.Case.objects.select_for_update().get(pk=visible_case.pk)
+
+            if case.events.exclude(network__contacts__users=user).exists():
+                return Response(
+                    {
+                        "detail": gettext_lazy(
+                            "The case has events of networks you are not a contact of"
+                        )
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            if case.state.solved:
+                return Response(
+                    {"detail": gettext_lazy("Case already solved")},
+                    status=status.HTTP_200_OK,
+                )
+
+            solved_state = case.get_solved_state()
+            if solved_state is None or (
+                case.blocked and "state" in case.blocked_fields
+            ):
+                return Response(
+                    {
+                        "detail": gettext_lazy(
+                            "The case cannot be solved from its current state"
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            case.state = solved_state
+            case.save()
+
+        return Response(
+            {"detail": gettext_lazy("Case solved")}, status=status.HTTP_200_OK
+        )
 
 
 class CaseTemplateViewSet(viewsets.ModelViewSet):

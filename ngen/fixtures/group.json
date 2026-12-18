@@ -416,6 +416,11 @@
         "case"
       ],
       [
+        "solve_case_network_admin",
+        "ngen",
+        "case"
+      ],
+      [
         "view_case_network_admin",
         "ngen",
         "case"
@@ -1595,6 +1600,11 @@
         "case"
       ],
       [
+        "solve_case_network_admin",
+        "ngen",
+        "case"
+      ],
+      [
         "view_case_network_admin",
         "ngen",
         "case"
@@ -2646,6 +2656,11 @@
         "add_artifact",
         "ngen",
         "artifact"
+      ],
+      [
+        "solve_case_network_admin",
+        "ngen",
+        "case"
       ],
       [
         "view_case_network_admin",

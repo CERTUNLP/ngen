@@ -381,13 +381,16 @@ class NetworkAdminCaseSerializer(CaseSerializer):
     children = serializers.HyperlinkedRelatedField(
         many=True, read_only=True, view_name="networkadmincase-detail"
     )
+    # A network admin cannot read the states, so the case tells whether the
+    # one it is in is a solved one
+    solved = serializers.BooleanField(source="state.solved", read_only=True)
 
     class Meta(CaseSerializer.Meta):
         fields = [
             f
             for f in CaseSerializer.Meta.fields
             if f not in ["history", "user_creator", "comments", "assigned"]
-        ]
+        ] + ["solved"]
         extra_kwargs = {
             "url": {"view_name": "networkadmincase-detail"},
         }

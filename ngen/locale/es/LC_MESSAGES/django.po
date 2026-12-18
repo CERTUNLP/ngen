@@ -602,6 +602,22 @@ msgstr "Ya hay una nueva prueba en curso para este evento."
 msgid "Task retest event for {event.pk} launched"
 msgstr "Tarea de nueva prueba del evento para {event.pk} lanzada"
 
+#: ngen/views/case.py
+msgid "The case has events of networks you are not a contact of"
+msgstr "El caso tiene eventos de redes de las que usted no es contacto"
+
+#: ngen/views/case.py
+msgid "Case already solved"
+msgstr "El caso ya estaba resuelto"
+
+#: ngen/views/case.py
+msgid "The case cannot be solved from its current state"
+msgstr "El caso no se puede resolver desde su estado actual"
+
+#: ngen/views/case.py
+msgid "Case solved"
+msgstr "Caso resuelto"
+
 #: ngen/views/case.py:425
 msgid "Task create cases for matching events launched"
 msgstr "Tarea de creación de casos para eventos coincidentes lanzada"

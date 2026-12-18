@@ -126,6 +126,7 @@ class Case(
             ("add_case_network_admin", "Can add case as network admin"),
             ("change_case_network_admin", "Can change case as network admin"),
             ("delete_case_network_admin", "Can delete case as network admin"),
+            ("solve_case_network_admin", "Can solve case as network admin"),
         ]
 
     def __init__(self, *args, **kwargs):
@@ -296,6 +297,16 @@ class Case(
                 or old.state.solved != self.state.solved
             ):
                 self.communicate_update()
+
+    def get_solved_state(self):
+        """
+        The state that solves the case from the one it is in: the first
+        active solved state its current state has a transition to, None when
+        there is none.
+        """
+        return (
+            self.state.children.filter(solved=True, active=True).order_by("id").first()
+        )
 
     def merge(self, child: "Case", save_child: bool = True):
         super().merge(child, save_child)
