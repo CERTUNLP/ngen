@@ -602,6 +602,34 @@ msgstr "Ya hay una nueva prueba en curso para este evento."
 msgid "Task retest event for {event.pk} launched"
 msgstr "Tarea de nueva prueba del evento para {event.pk} lanzada"
 
+#: ngen/views/case.py
+msgid "Event marked as solved"
+msgstr "Evento marcado como resuelto"
+
+#: ngen/views/case.py
+msgid "Event already marked as solved"
+msgstr "El evento ya estaba marcado como resuelto"
+
+#: ngen/views/case.py
+msgid "Event no longer marked as solved"
+msgstr "El evento dejó de estar marcado como resuelto"
+
+#: ngen/views/case.py
+msgid "Event was not marked as solved"
+msgstr "El evento no estaba marcado como resuelto"
+
+#: ngen/views/case.py
+msgid "User is not a contact of the network"
+msgstr "El usuario no es contacto de la red"
+
+#: ngen/models/case.py
+msgid "A merged event is not marked as solved on its own: the mark belongs to the event it was merged into."
+msgstr "Un evento fusionado no se marca como resuelto por separado: la marca es del evento en el que fue fusionado."
+
+#: ngen/models/case.py
+msgid "When the event was marked as solved, empty while it is not. The mark belongs to the event that stands for its merged ones."
+msgstr "Cuándo se marcó el evento como resuelto; vacío si no lo está. La marca es del evento que representa a sus fusionados."
+
 #: ngen/views/case.py:425
 msgid "Task create cases for matching events launched"
 msgstr "Tarea de creación de casos para eventos coincidentes lanzada"

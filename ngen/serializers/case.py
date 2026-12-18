@@ -84,6 +84,9 @@ class EventSerializer(
     solved_marks = serializers.HyperlinkedRelatedField(
         many=True, read_only=True, view_name="solvedmark-detail"
     )
+    solved_date = serializers.DateTimeField(read_only=True)
+    solved_recurrences = serializers.IntegerField(read_only=True)
+    solved_by = serializers.SerializerMethodField()
     # network = serializers.HyperlinkedRelatedField(
     #     many=False,
     #     read_only=True,
@@ -123,6 +126,9 @@ class EventSerializer(
             "network",
             "initial_taxonomy_slug",
             "solved_marks",
+            "solved_date",
+            "solved_recurrences",
+            "solved_by",
             "tags",
             "avoid_auto_merge",
         )
@@ -132,6 +138,22 @@ class EventSerializer(
         return GenericRelationField(read_only=True).generic_detail_links(
             comments_qs, self.context.get("request")
         )
+
+    def get_solved_by(self, obj):
+        """
+        Who marked the event as solved: the user, or the contact when the
+        mark names no user.
+        """
+        if not obj.pk or not obj.solved_date:
+            return None
+        # all() and not first(): it uses the marks the view prefetched
+        for mark in obj.solved_marks.all():
+            if mark.user:
+                return mark.user.username
+            if mark.contact:
+                return mark.contact.name
+            return mark.contact_info
+        return None
 
     @staticmethod
     def blocked_fields() -> list:
@@ -238,7 +260,18 @@ class NetworkAdminEventSerializer(NetworkAdminEventLinksMixin, EventSerializer):
         fields = [
             f
             for f in EventSerializer.Meta.fields
-            if f not in ["history", "reporter", "comments", "todos", "tasks"]
+            if f
+            not in [
+                "history",
+                "reporter",
+                "comments",
+                "todos",
+                "tasks",
+                # Who marked the event is a user or a contact, and the marks
+                # are links to an endpoint of the analysts
+                "solved_marks",
+                "solved_by",
+            ]
         ]
         extra_kwargs = {
             "url": {"view_name": "networkadminevent-detail"},
@@ -248,6 +281,7 @@ class NetworkAdminEventSerializer(NetworkAdminEventLinksMixin, EventSerializer):
 class EventSerializerReduced(
     TagSerializerMixin, EvidenceSerializerMixin, AuditSerializerMixin
 ):
+    solved_date = serializers.DateTimeField(read_only=True)
 
     @staticmethod
     def blocked_fields():
@@ -278,6 +312,7 @@ class EventSerializerReduced(
             "case",
             "network",
             "initial_taxonomy_slug",
+            "solved_date",
             "tags",
         ]
 
@@ -331,6 +366,8 @@ class CaseSerializer(
     state = SlugOrHyperlinkedRelatedField(
         slug_field="slug", queryset=models.State.objects.all(), view_name="state-detail"
     )
+    events_solved = serializers.SerializerMethodField()
+    events_total = serializers.SerializerMethodField()
 
     class Meta:
         model = models.Case
@@ -364,6 +401,8 @@ class CaseSerializer(
             "blocked",
             "merged",
             "tags",
+            "events_solved",
+            "events_total",
         )
         read_only_fields = [
             "attend_date",
@@ -374,6 +413,18 @@ class CaseSerializer(
             "notification_count",
             "blocked",
         ]
+
+    def solved_events_user(self):
+        """
+        Whose events are counted: every event of the case.
+        """
+        return None
+
+    def get_events_solved(self, obj):
+        return obj.solved_events_summary(self.solved_events_user())[0]
+
+    def get_events_total(self, obj):
+        return obj.solved_events_summary(self.solved_events_user())[1]
 
     def get_evidence(self, obj):
         return GenericRelationField(read_only=True).generic_detail_links(
@@ -488,6 +539,12 @@ class NetworkAdminCaseSerializer(CaseSerializer):
         return case.events.filter(
             network__contacts__users=self.context["request"].user
         ).distinct()
+
+    def solved_events_user(self):
+        """
+        Only the events of the networks of the user are counted.
+        """
+        return self.context["request"].user
 
     def own_cases(self, queryset):
         return queryset.filter(
