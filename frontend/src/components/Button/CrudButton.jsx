@@ -68,6 +68,13 @@ const CrudButton = ({ type, name, onClick, disabled = false, to, state, permissi
       icon: "fa fa-check",
       text: text ? text : ""
     },
+    solve: {
+      class: text ? "text-capitalize" : "btn-icon btn-rounded",
+      variant: "outline-success",
+      title: t("ngen.case.solve"),
+      icon: "fa fa-check",
+      text: text ? text : ""
+    },
     save: {
       class: text ? "text-capitalize" : "btn-icon btn-rounded",
       variant: "outline-primary",
@@ -104,6 +111,7 @@ const CrudButton = ({ type, name, onClick, disabled = false, to, state, permissi
       className={button[type].class + " " + (disabled ? "btn-secondary disabled" : "")}
       variant={!disabled ? button[type].variant : ""}
       title={button[type].title}
+      aria-label={button[type].text ? undefined : button[type].title}
       disabled={disabled}
       onClick={button[type].onClick ? button[type].onClick : onClick}
     >

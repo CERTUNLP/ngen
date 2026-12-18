@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Alert, Button, Form, Modal, Row, Spinner, Table } from "react-bootstrap";
 import CrudButton from "components/Button/CrudButton";
-import { deleteCase, patchCaseState } from "api/services/cases";
+import { deleteCase, patchCaseState, solveCase } from "api/services/cases";
 import ModalConfirm from "components/Modal/ModalConfirm";
 import Ordering from "components/Ordering/Ordering";
 import LetterFormat from "components/LetterFormat";
@@ -18,6 +18,7 @@ import TaxonomyComponent from "views/tanstackquery/TaxonomyComponent";
 import { getState } from "api/services/states";
 import apiInstance from "api/api";
 import setAlert from "utils/setAlert";
+import { isNetworkAdminCase } from "utils/networkAdminCase";
 
 
 
@@ -77,7 +78,8 @@ const TableCase = ({
     setList(cases);
     const stateUrlToCases = {};
     cases.forEach((c) => {
-      if (c?.state) {
+      // a network admin cannot read the states: their cases say whether they are solved
+      if (c?.state && !isNetworkAdminCase(c)) {
         if (!stateUrlToCases[c.state]) stateUrlToCases[c.state] = [];
         stateUrlToCases[c.state].push(c.url);
       }
@@ -139,10 +141,22 @@ const TableCase = ({
     }
   };
 
+  const handleSolveCaseClick = (caseItem) => {
+    setCloseCaseInfo({
+      caseUrl: caseItem.url,
+      eventCount: caseItem.events?.length ?? caseItem.events_count ?? 0,
+      asNetworkAdmin: true
+    });
+    setShowCloseCaseModal(true);
+  };
+
   const handleCloseCaseConfirm = () => {
     if (!closeCaseInfo || closingCase) return;
     setClosingCase(true);
-    patchCaseState(closeCaseInfo.caseUrl, closeCaseInfo.targetStateUrl)
+    const request = closeCaseInfo.asNetworkAdmin
+      ? solveCase(closeCaseInfo.caseUrl)
+      : patchCaseState(closeCaseInfo.caseUrl, closeCaseInfo.targetStateUrl);
+    request
       .then((response) => {
         setIfModify(response);
         setShowCloseCaseModal(false);
@@ -150,9 +164,10 @@ const TableCase = ({
       })
       .catch((error) => {
         console.error(error);
-        const msg = error.response?.data?.detail
-          || error.response?.data?.state?.[0]
-          || t("ngen.case.close.error");
+        const msg =
+          error.response?.data?.detail ||
+          error.response?.data?.state?.[0] ||
+          (closeCaseInfo.asNetworkAdmin ? t("ngen.case.solve.error") : t("ngen.case.close.error"));
         setAlert(msg, "error", "case");
       })
       .finally(() => {
@@ -416,7 +431,15 @@ const TableCase = ({
                     ) : (
                       <CrudButton type="delete" onClick={() => Delete(caseItem.url)} permissions="delete_case" />
                     ))}
-                  {!disableCloseCase && (
+                  {!disableCloseCase && isNetworkAdminCase(caseItem) && (
+                    <CrudButton
+                      type="solve"
+                      permissions="solve_case_network_admin"
+                      disabled={closingCase || caseItem.solved === true}
+                      onClick={() => handleSolveCaseClick(caseItem)}
+                    />
+                  )}
+                  {!disableCloseCase && !isNetworkAdminCase(caseItem) && (
                     <Button
                       type="button"
                       className="btn-icon btn-rounded"
@@ -445,7 +468,7 @@ const TableCase = ({
       />
       <Modal show={showCloseCaseModal} onHide={() => setShowCloseCaseModal(false)} centered>
         <Modal.Header closeButton>
-          <Modal.Title>{t("ngen.case.close")}</Modal.Title>
+          <Modal.Title>{closeCaseInfo?.asNetworkAdmin ? t("ngen.case.solve") : t("ngen.case.close")}</Modal.Title>
         </Modal.Header>
         <Modal.Body>
           {closeCaseInfo?.eventCount > 1 && (
@@ -453,14 +476,14 @@ const TableCase = ({
               {t("ngen.case.close.warning", { count: closeCaseInfo.eventCount })}
             </Alert>
           )}
-          <p>{t("ngen.case.close.confirm")}</p>
+          <p>{closeCaseInfo?.asNetworkAdmin ? t("ngen.case.solve.confirm") : t("ngen.case.close.confirm")}</p>
         </Modal.Body>
         <Modal.Footer>
           <Button variant="outline-secondary" onClick={() => setShowCloseCaseModal(false)} disabled={closingCase}>
             {t("ngen.cancel")}
           </Button>
           <Button variant="outline-danger" onClick={handleCloseCaseConfirm} disabled={closingCase}>
-            {t("ngen.case.close")}
+            {closeCaseInfo?.asNetworkAdmin ? t("ngen.case.solve") : t("ngen.case.close")}
           </Button>
         </Modal.Footer>
       </Modal>

@@ -197,4 +197,25 @@ const patchCaseState = (url, stateUrl) => {
     });
 };
 
-export { getCases, getAllCases, getOrderingCases, getCase, postCase, putCase, deleteCase, mergeCase, patchCase, getMinifiedCase, patchCaseState };
+// A network admin does not edit the case: the API solves it for them, choosing the solved state the workflow allows
+const solveCase = (url) => {
+  return apiInstance.post(`${url}solve/`).then((response) => {
+    setAlert(i18next.t("ngen.case.solve.success"), "success", "case");
+    return response;
+  });
+};
+
+export {
+  getCases,
+  getAllCases,
+  getOrderingCases,
+  getCase,
+  postCase,
+  putCase,
+  deleteCase,
+  mergeCase,
+  patchCase,
+  getMinifiedCase,
+  patchCaseState,
+  solveCase
+};
