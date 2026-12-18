@@ -1,11 +1,24 @@
 import React from "react";
+import PropTypes from "prop-types";
 import { Button } from "react-bootstrap";
 import { Link, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import PermissionCheck from "components/Auth/PermissionCheck";
 import { routePermissions } from "utils/permissions";
 
-const CrudButton = ({ type, name, onClick, disabled = false, to, state, permissions, checkPermRoute, text = "", optionalPermissions }) => {
+const CrudButton = ({
+  type,
+  name,
+  onClick,
+  disabled = false,
+  to,
+  state,
+  permissions,
+  checkPermRoute,
+  text = "",
+  optionalPermissions,
+  title
+}) => {
   const { t } = useTranslation();
   const navigate = useNavigate();
 
@@ -68,6 +81,20 @@ const CrudButton = ({ type, name, onClick, disabled = false, to, state, permissi
       icon: "fa fa-check",
       text: text ? text : ""
     },
+    solve: {
+      class: text ? "text-capitalize" : "btn-icon btn-rounded",
+      variant: "outline-success",
+      title: t("ngen.event.solved.mark"),
+      icon: "fa fa-check",
+      text: text ? text : ""
+    },
+    unsolve: {
+      class: text ? "text-capitalize" : "btn-icon btn-rounded",
+      variant: "outline-secondary",
+      title: t("ngen.event.solved.unmark"),
+      icon: "fas fa-undo",
+      text: text ? text : ""
+    },
     save: {
       class: text ? "text-capitalize" : "btn-icon btn-rounded",
       variant: "outline-primary",
@@ -103,7 +130,8 @@ const CrudButton = ({ type, name, onClick, disabled = false, to, state, permissi
     <Button
       className={button[type].class + " " + (disabled ? "btn-secondary disabled" : "")}
       variant={!disabled ? button[type].variant : ""}
-      title={button[type].title}
+      title={title || button[type].title}
+      aria-label={button[type].text ? undefined : title || button[type].title}
       disabled={disabled}
       onClick={button[type].onClick ? button[type].onClick : onClick}
     >
@@ -125,6 +153,20 @@ const CrudButton = ({ type, name, onClick, disabled = false, to, state, permissi
       {component}
     </PermissionCheck>
   );
+};
+
+CrudButton.propTypes = {
+  type: PropTypes.string.isRequired,
+  name: PropTypes.string,
+  onClick: PropTypes.func,
+  disabled: PropTypes.oneOfType([PropTypes.bool, PropTypes.string, PropTypes.object]),
+  to: PropTypes.string,
+  state: PropTypes.oneOfType([PropTypes.object, PropTypes.string]),
+  permissions: PropTypes.oneOfType([PropTypes.string, PropTypes.arrayOf(PropTypes.string)]),
+  checkPermRoute: PropTypes.bool,
+  text: PropTypes.string,
+  optionalPermissions: PropTypes.oneOfType([PropTypes.string, PropTypes.arrayOf(PropTypes.string)]),
+  title: PropTypes.string
 };
 
 export default CrudButton;

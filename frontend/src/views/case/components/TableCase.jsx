@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Alert, Button, Form, Modal, Row, Spinner, Table } from "react-bootstrap";
 import CrudButton from "components/Button/CrudButton";
-import { deleteCase, patchCaseState } from "api/services/cases";
+import { deleteCase, markCaseEventsSolved, patchCaseState, unmarkCaseEventsSolved } from "api/services/cases";
 import ModalConfirm from "components/Modal/ModalConfirm";
 import Ordering from "components/Ordering/Ordering";
 import LetterFormat from "components/LetterFormat";
@@ -18,6 +18,8 @@ import TaxonomyComponent from "views/tanstackquery/TaxonomyComponent";
 import { getState } from "api/services/states";
 import apiInstance from "api/api";
 import setAlert from "utils/setAlert";
+import { SolvedEventsBadge } from "components/Badges/SolvedBadge";
+import { caseSolvedAction } from "utils/solvedMark";
 
 
 
@@ -70,6 +72,9 @@ const TableCase = ({
   const [closeCaseInfo, setCloseCaseInfo] = useState(null);
   const [closingCase, setClosingCase] = useState(false);
   const [solvedCases, setSolvedCases] = useState(new Set());
+  // The case whose events are about to be marked or unmarked as solved, and what for
+  const [solvedMarkInfo, setSolvedMarkInfo] = useState(null);
+  const [changingSolvedMark, setChangingSolvedMark] = useState(false);
 
   const { t } = useTranslation();
 
@@ -137,6 +142,23 @@ const TableCase = ({
     } finally {
       setClosingCase(false);
     }
+  };
+
+  const handleSolvedMarkConfirm = () => {
+    if (!solvedMarkInfo || changingSolvedMark) return;
+    setChangingSolvedMark(true);
+    const request = solvedMarkInfo.action === "mark" ? markCaseEventsSolved : unmarkCaseEventsSolved;
+    request(solvedMarkInfo.caseUrl)
+      .then((response) => {
+        setIfModify(response);
+        setSolvedMarkInfo(null);
+      })
+      .catch((error) => {
+        console.error(error);
+      })
+      .finally(() => {
+        setChangingSolvedMark(false);
+      });
   };
 
   const handleCloseCaseConfirm = () => {
@@ -367,7 +389,12 @@ const TableCase = ({
                     <TlpComponent tlp={caseItem?.tlp}></TlpComponent>
                   </td>
                 )}
-                <td> <StateComponent state={caseItem?.state}></StateComponent></td>
+                <td>
+                  <StateComponent state={caseItem?.state}></StateComponent>
+                  <div>
+                    <SolvedEventsBadge solved={caseItem?.events_solved} total={caseItem?.events_total} />
+                  </div>
+                </td>
                 {!disableEvents && caseItem?.events && (
                   <td>
                     {caseItem.events.map((event, idx) => (
@@ -416,6 +443,24 @@ const TableCase = ({
                     ) : (
                       <CrudButton type="delete" onClick={() => Delete(caseItem.url)} permissions="delete_case" />
                     ))}
+                  {!disableCloseCase && caseSolvedAction(caseItem) === "mark" && (
+                    <CrudButton
+                      type="solve"
+                      title={t("ngen.case.events_solved.mark")}
+                      permissions="can_mark_event_as_solved"
+                      disabled={changingSolvedMark}
+                      onClick={() => setSolvedMarkInfo({ caseUrl: caseItem.url, action: "mark" })}
+                    />
+                  )}
+                  {!disableCloseCase && caseSolvedAction(caseItem) === "unmark" && (
+                    <CrudButton
+                      type="unsolve"
+                      title={t("ngen.case.events_solved.unmark")}
+                      permissions="can_mark_event_as_solved"
+                      disabled={changingSolvedMark}
+                      onClick={() => setSolvedMarkInfo({ caseUrl: caseItem.url, action: "unmark" })}
+                    />
+                  )}
                   {!disableCloseCase && (
                     <Button
                       type="button"
@@ -461,6 +506,26 @@ const TableCase = ({
           </Button>
           <Button variant="outline-danger" onClick={handleCloseCaseConfirm} disabled={closingCase}>
             {t("ngen.case.close")}
+          </Button>
+        </Modal.Footer>
+      </Modal>
+      <Modal show={solvedMarkInfo !== null} onHide={() => !changingSolvedMark && setSolvedMarkInfo(null)} centered>
+        <Modal.Header closeButton={!changingSolvedMark}>
+          <Modal.Title>
+            {solvedMarkInfo?.action === "unmark" ? t("ngen.case.events_solved.unmark") : t("ngen.case.events_solved.mark")}
+          </Modal.Title>
+        </Modal.Header>
+        <Modal.Body>
+          <p>
+            {solvedMarkInfo?.action === "unmark" ? t("ngen.case.events_solved.unmark.confirm") : t("ngen.case.events_solved.mark.confirm")}
+          </p>
+        </Modal.Body>
+        <Modal.Footer>
+          <Button variant="outline-secondary" onClick={() => setSolvedMarkInfo(null)} disabled={changingSolvedMark}>
+            {t("ngen.cancel")}
+          </Button>
+          <Button variant="outline-success" onClick={handleSolvedMarkConfirm} disabled={changingSolvedMark}>
+            {solvedMarkInfo?.action === "unmark" ? t("ngen.case.events_solved.unmark") : t("ngen.case.events_solved.mark")}
           </Button>
         </Modal.Footer>
       </Modal>

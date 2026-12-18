@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import PropTypes from "prop-types";
 import { Button, Card, Col, Row } from "react-bootstrap";
 import { getMinifiedTaxonomy } from "../../../api/services/taxonomies";
 import { getMinifiedTlp } from "../../../api/services/tlp";
@@ -21,7 +22,9 @@ const SmallEventTable = ({
   disableColumnDelete,
   disableColumnCase,
   basePath = "",
-  loading
+  loading,
+  enableMarkSolved = false,
+  setRefresh
 }) => {
   const [taxonomyNames, setTaxonomyNames] = useState({});
   const [feedNames, setFeedNames] = useState({});
@@ -108,7 +111,8 @@ const SmallEventTable = ({
                   deleteColumForm={true}
                   disableColumnEdit={true}
                   disableCheckboxAll={true}
-                  disableMarkSolved={true}
+                  disableMarkSolved={!enableMarkSolved}
+                  setRefresh={setRefresh}
                   detailModal={false}
                   modalEventDetail={modalEventDetail}
                   deleteEventFromForm={deleteEventFromForm}
@@ -125,6 +129,12 @@ const SmallEventTable = ({
       </Card>
     </React.Fragment>
   );
+};
+
+// Only the props of the solved mark are declared: the rest predate the rule
+SmallEventTable.propTypes = {
+  enableMarkSolved: PropTypes.bool,
+  setRefresh: PropTypes.func
 };
 
 export default SmallEventTable;

@@ -197,4 +197,39 @@ const patchCaseState = (url, stateUrl) => {
     });
 };
 
-export { getCases, getAllCases, getOrderingCases, getCase, postCase, putCase, deleteCase, mergeCase, patchCase, getMinifiedCase, patchCaseState };
+// Marks, or unmarks, as solved the events of the case the user may mark. The
+// case itself is not modified; the answer tells how many events were left out
+const solvedMarkCaseRequest = (url, action, messageSuccess, messageError) => {
+  return apiInstance
+    .post(`${url}${action}/`)
+    .then((response) => {
+      setAlert(i18next.t(messageSuccess, response.data), "success", "case");
+      return response;
+    })
+    .catch((error) => {
+      setAlert(error?.response?.data?.detail || i18next.t(messageError), "error", "case");
+      return Promise.reject(error);
+    });
+};
+
+const markCaseEventsSolved = (url) =>
+  solvedMarkCaseRequest(url, "marksolved", "ngen.case.events_solved.mark.success", "ngen.case.events_solved.mark.error");
+
+const unmarkCaseEventsSolved = (url) =>
+  solvedMarkCaseRequest(url, "unmarksolved", "ngen.case.events_solved.unmark.success", "ngen.case.events_solved.unmark.error");
+
+export {
+  getCases,
+  getAllCases,
+  getOrderingCases,
+  getCase,
+  postCase,
+  putCase,
+  deleteCase,
+  mergeCase,
+  patchCase,
+  getMinifiedCase,
+  patchCaseState,
+  markCaseEventsSolved,
+  unmarkCaseEventsSolved
+};

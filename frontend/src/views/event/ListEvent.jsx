@@ -562,7 +562,7 @@ const ListEvent = ({ routeParams }) => {
             disableMerged={false}
             disbleDateModified={false}
             disableDate={false}
-            disableMarkSolved={true}
+            disableMarkSolved={false}
             basePath={routeParams.basePath}
             setRefresh={setRefresh}
           />
