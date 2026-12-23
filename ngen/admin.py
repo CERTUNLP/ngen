@@ -3,18 +3,6 @@ from django.contrib import admin
 from django.contrib.auth.admin import GroupAdmin, UserAdmin
 from django.contrib.auth.forms import AdminPasswordChangeForm
 from django.contrib.auth.models import Group
-from django_celery_beat.models import (
-    ClockedSchedule,
-    CrontabSchedule,
-    IntervalSchedule,
-    PeriodicTask,
-    SolarSchedule,
-)
-from rest_framework.authtoken.models import TokenProxy
-from rest_framework_simplejwt.token_blacklist.models import (
-    BlacklistedToken,
-    OutstandingToken,
-)
 from taggit.models import (
     Tag as TagOriginal,
 )  #  Import the original Tag model from taggit
@@ -164,26 +152,19 @@ class SuperuserOnlyAdmin:
         return request.user.is_superuser and super().has_delete_permission(request, obj)
 
 
-SUPERUSER_ONLY = (
-    TokenProxy,
-    OutstandingToken,
-    BlacklistedToken,
-    PeriodicTask,
-    ClockedSchedule,
-    CrontabSchedule,
-    IntervalSchedule,
-    SolarSchedule,
-)
+SUPERUSER_ONLY = ("authtoken", "token_blacklist", "django_celery_beat")
 
-for model in SUPERUSER_ONLY:
-    registered = type(admin.site._registry[model])
-    admin.site.unregister(model)
-    admin.site.register(
-        model,
-        type(
-            f"SuperuserOnly{registered.__name__}", (SuperuserOnlyAdmin, registered), {}
-        ),
-    )
+for model, registered in list(admin.site._registry.items()):
+    if model._meta.app_label in SUPERUSER_ONLY:
+        admin.site.unregister(model)
+        admin.site.register(
+            model,
+            type(
+                f"SuperuserOnly{type(registered).__name__}",
+                (SuperuserOnlyAdmin, type(registered)),
+                {},
+            ),
+        )
 
 
 class EventAdmin(admin.ModelAdmin):

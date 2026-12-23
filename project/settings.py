@@ -46,7 +46,7 @@ ALLOWED_HOSTS = [
 
 INSTALLED_APPS = [
     # the admin site of django, with the site of ngen.admin_site
-    "ngen.apps.NgenAdminConfig",
+    "ngen.admin_config.NgenAdminConfig",
     "django.contrib.auth",
     "django.contrib.contenttypes",
     "django.contrib.sessions",
