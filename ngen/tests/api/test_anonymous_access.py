@@ -311,6 +311,7 @@ class TestPermissionsNowCheckedAreGranted(TestCase):
         network_admins = Group.objects.create(name="network admins")
         network_admins.permissions.set([perm("change_network_network_admin")])
         reports = user_with("reports", "add_event_network_admin")
+        analyzes = user_with("analyzes", "add_eventanalysis")
 
         migration = import_module("ngen.migrations.0040_remove_comments")
         migration.grant_permissions_now_checked(apps, None)
@@ -328,11 +329,14 @@ class TestPermissionsNowCheckedAreGranted(TestCase):
         # whoever retests reads the results and the mappings the card offers
         self.assertTrue(retester.has_perm("ngen.view_eventanalysis"))
         self.assertTrue(retester.has_perm("ngen.view_analyzermapping"))
+        # the card asks for both, so both go to the same people
+        self.assertTrue(analyzes.has_perm("ngen.view_eventanalysis"))
+        self.assertTrue(analyzes.has_perm("ngen.view_analyzermapping"))
         self.assertFalse(direct.has_perm("ngen.view_eventanalysis"))
         self.assertFalse(direct.has_perm("ngen.view_analyzermapping"))
         self.assertFalse(reader.has_perm("ngen.view_analyzermapping"))
 
-    def test_the_migration_grants_nothing_twice(self):
+    def test_running_the_migration_twice_changes_nothing(self):
         retester = user_with("retester", "can_retest_event")
         migration = import_module("ngen.migrations.0040_remove_comments")
         migration.grant_permissions_now_checked(apps, None)

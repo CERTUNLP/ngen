@@ -122,7 +122,7 @@ def grant_permissions_now_checked(apps, schema_editor):
         ],
     )
     grant("view_eventanalysis", ["can_retest_event", "add_eventanalysis"])
-    grant("view_analyzermapping", ["can_retest_event"])
+    grant("view_analyzermapping", ["can_retest_event", "add_eventanalysis"])
 
 
 class Migration(migrations.Migration):
