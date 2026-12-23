@@ -4,9 +4,9 @@ import { render } from "@testing-library/react";
 import EvidenceCard from "./EvidenceCard";
 
 /**
- * The forms of events and cases show this card to a network admin with both
- * switches on: they read the evidence, the api refuses any they add, so the
- * card must not offer to upload or to delete.
+ * The forms of events and cases show this card in the network admin views
+ * with both switches on: there the evidence is only read, so the card must
+ * not offer to upload or to delete.
  */
 
 vi.mock("react-i18next", () => ({

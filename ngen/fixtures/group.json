@@ -1310,11 +1310,6 @@
     "name": "Analist",
     "permissions": [
       [
-        "view_analyzermapping",
-        "ngen",
-        "analyzermapping"
-      ],
-      [
         "view_eventanalysis",
         "ngen",
         "eventanalysis"
@@ -1813,6 +1808,11 @@
         "view_minified_user",
         "ngen",
         "custompermissionsupport"
+      ],
+      [
+        "view_analyzermapping",
+        "ngen",
+        "analyzermapping"
       ],
       [
         "view_stringidentifier",

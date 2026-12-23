@@ -262,6 +262,12 @@ class TestNetworkAdminEvidence(APITestCase):
         self.assertEqual(self.case.name, "theirs")
         self.assertEqual(self.case.tags.count(), 0)
 
+        # the same edition without the file goes through
+        response = self.client.patch(url, {"name": "renamed"}, format="multipart")
+        self.assertEqual(response.status_code, 200)
+        self.case.refresh_from_db()
+        self.assertEqual(self.case.name, "renamed")
+
     def test_an_analist_still_adds_evidence_to_events_and_cases(self):
         client = client_for(member_of("Analist", "analist"))
         for url in (f"/api/event/{self.event.id}/", f"/api/case/{self.case.id}/"):
