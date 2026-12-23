@@ -9,6 +9,7 @@ import DetailModalEmailQueue from "./DetailModalEmailQueue";
 import AdvancedPagination from "components/Pagination/AdvancedPagination";
 import Alert from "components/Alert/Alert";
 import PermissionCheck from "components/Auth/PermissionCheck";
+import { currentUserHasPermissions } from "utils/permissions";
 
 const getStatusTabs = (t) => [
   { key: "all", label: t("ngen.email_queue.tab_all"), filter: "", statKey: "total" },
@@ -219,23 +220,23 @@ const EmailQueue = () => {
                     ))}
                   </ButtonGroup>
                 </Col>
-                <PermissionCheck permissions="change_constance">
-                  <Col sm="auto" className="d-flex align-items-center">
-                    <Form.Check
-                      type="switch"
-                      id="auto-send-toggle"
-                      checked={!!stats.auto_send}
-                      onChange={handleToggleAutoSend}
-                      label={
-                        <small className="text-nowrap">
-                          {stats.auto_send
-                            ? t("ngen.email_queue.auto_send")
-                            : t("ngen.email_queue.manual_send")}
-                        </small>
-                      }
-                    />
-                  </Col>
-                </PermissionCheck>
+                {/* Everybody who reads the queue sees whether it sends by itself; only who may change the setting can switch it */}
+                <Col sm="auto" className="d-flex align-items-center">
+                  <Form.Check
+                    type="switch"
+                    id="auto-send-toggle"
+                    checked={!!stats.auto_send}
+                    onChange={handleToggleAutoSend}
+                    disabled={!currentUserHasPermissions("change_constance")}
+                    label={
+                      <small className="text-nowrap">
+                        {stats.auto_send
+                          ? t("ngen.email_queue.auto_send")
+                          : t("ngen.email_queue.manual_send")}
+                      </small>
+                    }
+                  />
+                </Col>
                 <PermissionCheck permissions="send_emailmessage">
                   <Col sm="auto">
                     <Button
