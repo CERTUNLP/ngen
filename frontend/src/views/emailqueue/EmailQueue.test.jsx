@@ -43,21 +43,24 @@ vi.mock("components/Alert/Alert", () => ({ default: () => null }));
 vi.mock("components/Pagination/AdvancedPagination", () => ({ default: () => null }));
 vi.mock("./DetailModalEmailQueue", () => ({ default: () => null }));
 
-const MESSAGES = ["pending", "sending", "sent", "cancelled", "failed"].map((status, index) => ({
+// one message per status, and a failed one that was already retried
+const MESSAGES = ["pending", "sending", "retrying", "sent", "cancelled", "failed", "failed"].map((status, index) => ({
   id: index + 1,
   status,
   subject: status,
   recipients: [{ email: "to@ngen.test" }],
-  retried: false
+  retried: index === 6
 }));
 
-// how many buttons of each action the five messages above give
+// how many buttons of each action the messages above give: resend for the
+// sent and the cancelled one, cancel for the two on their way, and retry for
+// the failed one that was not retried yet
 const CONTROLS = {
   send_now: 1,
   resend: 2,
   retry: 1,
   discard: 1,
-  cancel: 1
+  cancel: 2
 };
 
 const countControls = () =>
@@ -124,7 +127,7 @@ describe("row controls of the email queue", () => {
   });
 
   it("shows cancelling with cancel_emailmessage only", () => {
-    expect(renderTable(["view_emailmessage", "cancel_emailmessage"])).toEqual({ send_now: 0, resend: 0, retry: 0, discard: 0, cancel: 1 });
+    expect(renderTable(["view_emailmessage", "cancel_emailmessage"])).toEqual({ send_now: 0, resend: 0, retry: 0, discard: 0, cancel: 2 });
   });
 
   it("shows every control to who holds the three and to a superuser", () => {
@@ -137,10 +140,11 @@ describe("row controls of the email queue", () => {
 describe("header controls of the email queue", () => {
   const sendAll = () => screen.queryByRole("button", { name: "ngen.email_queue.send_all" });
 
-  it("hides send all and locks the auto-send switch for who only reads the queue", async () => {
+  it("hides send all and locks the auto-send switch for who reads and edits the queue", async () => {
     await renderQueue(["view_emailmessage", "change_emailmessage"]);
     expect(sendAll()).toBeNull();
     expect(screen.getByRole("checkbox").disabled).toBe(true);
+    expect(screen.queryByTitle("ngen.email_queue.auto_send_read_only")).not.toBeNull();
   });
 
   it("shows send all with send_emailmessage", async () => {
@@ -153,5 +157,6 @@ describe("header controls of the email queue", () => {
     await renderQueue(["view_emailmessage", "change_constance"]);
     expect(sendAll()).toBeNull();
     expect(screen.getByRole("checkbox").disabled).toBe(false);
+    expect(screen.queryByTitle("ngen.email_queue.auto_send_read_only")).toBeNull();
   });
 });

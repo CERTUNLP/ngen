@@ -39,6 +39,8 @@ const EmailQueue = () => {
   const [order, setOrder] = useState("-created");
   const [refresh, setRefresh] = useState(false);
 
+  const canToggleAutoSend = currentUserHasPermissions("change_constance");
+
   const tab = STATUS_TABS.find((ti) => ti.key === activeTab) || STATUS_TABS[0];
 
   function updatePage(chosenPage) {
@@ -227,12 +229,11 @@ const EmailQueue = () => {
                     id="auto-send-toggle"
                     checked={!!stats.auto_send}
                     onChange={handleToggleAutoSend}
-                    disabled={!currentUserHasPermissions("change_constance")}
+                    disabled={!canToggleAutoSend}
+                    title={canToggleAutoSend ? undefined : t("ngen.email_queue.auto_send_read_only")}
                     label={
                       <small className="text-nowrap">
-                        {stats.auto_send
-                          ? t("ngen.email_queue.auto_send")
-                          : t("ngen.email_queue.manual_send")}
+                        {stats.auto_send ? t("ngen.email_queue.auto_send") : t("ngen.email_queue.manual_send")}
                       </small>
                     }
                   />
