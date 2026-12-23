@@ -78,9 +78,10 @@ def client_for(user):
 
 
 def make_email(**kwargs):
+    message_id = EmailMessage.generate_message_id(domain="ngen.test")
     defaults = {
-        "root_message_id": "<t@ngen.test>",
-        "message_id": "<t@ngen.test>",
+        "root_message_id": message_id,
+        "message_id": message_id,
         "senders": [{"name": "t", "email": "t@ngen.test"}],
         "recipients": [{"name": "to", "email": "to@ngen.test"}],
         "subject": "Test",
@@ -99,16 +100,16 @@ def call_action(client, action):
     """
     status, url, _, _ = ACTIONS[action]
     message = make_email(status=status)
-    with patch("ngen.views.email_message.async_send_email.delay") as delay, patch(
-        "ngen.views.email_message.EmailHandler.send_email"
-    ) as compose:
-        compose.return_value = message
-        response = client.post(
-            "/api/emailmessage/" + url.format(pk=message.pk),
-            NEW_MESSAGE if action == "send_email" else {},
-            format="json",
-        )
-    return response.status_code, delay.called or compose.called
+    url = "/api/emailmessage/" + url.format(pk=message.pk)
+    if action == "send_email":
+        # the only one that goes through the handler instead of the task
+        with patch("ngen.views.email_message.EmailHandler.send_email") as compose:
+            compose.return_value = message
+            response = client.post(url, NEW_MESSAGE, format="json")
+        return response.status_code, compose.called
+    with patch("ngen.views.email_message.async_send_email.delay") as delay:
+        response = client.post(url, {}, format="json")
+    return response.status_code, delay.called
 
 
 class TestEmailActionsPermissions(APITestCase):
@@ -118,7 +119,10 @@ class TestEmailActionsPermissions(APITestCase):
         for action, (_, _, required, answer) in ACTIONS.items():
             with self.subTest(action=action, holding="its own"):
                 user = user_with(f"{action}_own", *required)
-                self.assertEqual(call_action(client_for(user), action)[0], answer)
+                code, handed_over = call_action(client_for(user), action)
+                self.assertEqual(code, answer)
+                # the actions that send do send, the ones that remove do not
+                self.assertEqual(handed_over, "send_emailmessage" in required)
 
     def test_each_action_is_refused_without_its_own_permission(self):
         # holding every other permission there is on a message does not help
@@ -148,6 +152,48 @@ class TestEmailActionsPermissions(APITestCase):
         for action in ACTIONS:
             with self.subTest(action=action):
                 self.assertEqual(call_action(client, action), (403, False))
+
+    def test_editing_a_message_does_not_move_it_along_the_queue(self):
+        # writing the status would be cancelling, or queueing again, without
+        # the permission of the action
+        client = client_for(user_with("writer", *MODEL_PERMISSIONS))
+        for status, written in (
+            ("pending", "cancelled"),
+            ("sending", "cancelled"),
+            ("sent", "pending"),
+            ("failed", "pending"),
+        ):
+            message = make_email(status=status)
+            url = f"/api/emailmessage/{message.pk}/"
+            with self.subTest(status=status, written=written):
+                response = client.patch(
+                    url, {"status": written, "subject": "Edited"}, format="json"
+                )
+                self.assertEqual(response.status_code, 200, response.data)
+                message.refresh_from_db()
+                self.assertEqual(message.subject, "Edited")
+                self.assertEqual(message.status, status)
+
+                whole = dict(client.get(url).data, status=written)
+                response = client.put(url, whole, format="json")
+                self.assertEqual(response.status_code, 200, response.data)
+                message.refresh_from_db()
+                self.assertEqual(message.status, status)
+
+    def test_a_message_queued_through_the_api_starts_as_pending(self):
+        client = client_for(user_with("writer", *MODEL_PERMISSIONS))
+        message = make_email()
+        whole = dict(client.get(f"/api/emailmessage/{message.pk}/").data)
+        whole.update(
+            status="sent",
+            message_id="<new@ngen.test>",
+            root_message_id="<new@ngen.test>",
+        )
+        with patch("ngen.tasks.async_send_email.delay") as delay:
+            response = client.post("/api/emailmessage/", whole, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["status"], "pending")
+        delay.assert_not_called()
 
     def test_sending_all_pending_dispatches_every_pending_message(self):
         client = client_for(user_with("sender", "send_emailmessage"))
@@ -325,6 +371,20 @@ class TestQueuePermissionsMigrations(TestCase):
                     self.queue_permissions(group),
                     QUEUE_PERMISSIONS if group.name in QUEUE_GROUPS else set(),
                 )
+
+    def test_the_permissions_are_created_where_they_do_not_exist_yet(self):
+        # a migrate from before the release: the permissions of the model are
+        # only created after the last migration ran
+        group = self.group_with("queuer", "add_emailmessage")
+        Permission.objects.filter(codename__in=QUEUE_PERMISSIONS).delete()
+        self.migrate()
+        self.assertEqual(self.queue_permissions(group), QUEUE_PERMISSIONS)
+        model = apps.get_model("ngen", "CustomPermissionSupport")
+        declared = dict(model._meta.permissions)
+        for codename in QUEUE_PERMISSIONS:
+            permission = Permission.objects.get(codename=codename)
+            self.assertEqual(permission.name, declared[codename])
+            self.assertEqual(permission.content_type.model, "custompermissionsupport")
 
     def test_migrating_twice_grants_nothing_twice(self):
         group = self.group_with("queuer", "add_emailmessage")
