@@ -3,12 +3,32 @@ from django.contrib import admin
 from django.contrib.auth.admin import GroupAdmin, UserAdmin
 from django.contrib.auth.forms import AdminPasswordChangeForm
 from django.contrib.auth.models import Group
+from django_celery_beat.models import (
+    ClockedSchedule,
+    CrontabSchedule,
+    IntervalSchedule,
+    PeriodicTask,
+    SolarSchedule,
+)
+from rest_framework.authtoken.models import TokenProxy
+from rest_framework_simplejwt.token_blacklist.models import (
+    BlacklistedToken,
+    OutstandingToken,
+)
 from taggit.models import (
     Tag as TagOriginal,
 )  #  Import the original Tag model from taggit
 
 from ngen.models import *
 from ngen.serializers.auth import UserSerializer, holds_all, revoke_tokens
+
+# The admins these packages register, loaded here so that they are there to
+# be replaced below whatever the order of the applications
+from django_celery_beat import admin as celery_beat_admin  # noqa: F401, E402
+from rest_framework.authtoken import admin as authtoken_admin  # noqa: F401, E402
+from rest_framework_simplejwt.token_blacklist import (  # noqa: F401, E402
+    admin as token_blacklist_admin,
+)
 
 
 class NetworkAdmin(admin.ModelAdmin):
@@ -76,8 +96,28 @@ class NgenGroupAdmin(GroupAdmin):
     """
     The rule of the api for groups: a staff member who is not a superuser
     only adds to a group the permissions they hold, or they would add to
-    their own group whatever they lack.
+    their own group whatever they lack, and neither changes nor deletes a
+    group that has a permission they do not hold.
     """
+
+    @staticmethod
+    def beyond_reach(request, obj):
+        # a group with a permission the actor lacks is not theirs to empty
+        # or delete: its members would be left within their reach
+        actor = request.user
+        if obj is None or actor.is_superuser:
+            return False
+        return not holds_all(actor, obj.permissions.all())
+
+    def has_change_permission(self, request, obj=None):
+        if self.beyond_reach(request, obj):
+            return False
+        return super().has_change_permission(request, obj)
+
+    def has_delete_permission(self, request, obj=None):
+        if self.beyond_reach(request, obj):
+            return False
+        return super().has_delete_permission(request, obj)
 
     def get_form(self, request, obj=None, change=False, **kwargs):
         form = super().get_form(request, obj, change=change, **kwargs)
@@ -98,6 +138,52 @@ class NgenGroupAdmin(GroupAdmin):
                 return permissions
 
         return HeldPermissionsForm
+
+
+class SuperuserOnlyAdmin:
+    """
+    For what the packages register on the admin site and no group should
+    reach through a model permission: the api tokens and the refresh tokens
+    of every user, shown in full and good to sign in as them, and the
+    periodic tasks, which run any task of the application with any argument.
+    """
+
+    def has_module_permission(self, request):
+        return request.user.is_superuser and super().has_module_permission(request)
+
+    def has_view_permission(self, request, obj=None):
+        return request.user.is_superuser and super().has_view_permission(request, obj)
+
+    def has_add_permission(self, request):
+        return request.user.is_superuser and super().has_add_permission(request)
+
+    def has_change_permission(self, request, obj=None):
+        return request.user.is_superuser and super().has_change_permission(request, obj)
+
+    def has_delete_permission(self, request, obj=None):
+        return request.user.is_superuser and super().has_delete_permission(request, obj)
+
+
+SUPERUSER_ONLY = (
+    TokenProxy,
+    OutstandingToken,
+    BlacklistedToken,
+    PeriodicTask,
+    ClockedSchedule,
+    CrontabSchedule,
+    IntervalSchedule,
+    SolarSchedule,
+)
+
+for model in SUPERUSER_ONLY:
+    registered = type(admin.site._registry[model])
+    admin.site.unregister(model)
+    admin.site.register(
+        model,
+        type(
+            f"SuperuserOnly{registered.__name__}", (SuperuserOnlyAdmin, registered), {}
+        ),
+    )
 
 
 class EventAdmin(admin.ModelAdmin):

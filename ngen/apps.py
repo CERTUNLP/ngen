@@ -1,4 +1,5 @@
 from django.apps import AppConfig
+from django.contrib.admin.apps import AdminConfig
 
 
 class NgenConfig(AppConfig):
@@ -7,3 +8,7 @@ class NgenConfig(AppConfig):
 
     def ready(self):
         from . import signals  # noqa: F401
+
+
+class NgenAdminConfig(AdminConfig):
+    default_site = "ngen.admin_site.NgenAdminSite"
