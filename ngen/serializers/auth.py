@@ -360,7 +360,7 @@ class UserProfileSerializer(AuditSerializerMixin):
         return value
 
     def validate_new_password2(self, value):
-        if self.initial_data["new_password1"] != value:
+        if self.initial_data.get("new_password1") != value:
             raise serializers.ValidationError("The two password fields didn’t match.")
         return value
 
@@ -393,13 +393,21 @@ class GroupSerializer(AuditSerializerMixin):
         users holds here too: only a superuser adds to a group a permission
         they do not hold. Otherwise whoever edits groups would add to their
         own whatever they lack. The ones the group already has are sent
-        back unchanged by the form and pass, and any can be taken away.
+        back unchanged by the form and pass. Nor is a group that has a
+        permission the actor lacks edited at all: emptying it would leave
+        its members within the reach of the actor.
         """
         attrs = super().validate(attrs)
         request = self.context.get("request")
         actor = getattr(request, "user", None)
         if actor is not None and actor.is_superuser:
             return attrs
+        if self.instance is not None and not holds_all(
+            actor, self.instance.permissions.all()
+        ):
+            raise PermissionDenied(
+                "You cannot edit a group with permissions you do not hold."
+            )
         if "permissions" in attrs:
             current = set(self.instance.permissions.all()) if self.instance else set()
             if not holds_all(actor, set(attrs["permissions"]) - current):

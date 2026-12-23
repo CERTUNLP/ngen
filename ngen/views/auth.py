@@ -131,11 +131,36 @@ class GroupViewSet(viewsets.ModelViewSet):
     serializer_class = serializers.GroupSerializer
     permission_classes = [CustomModelPermissions]
 
+    def perform_destroy(self, instance):
+        # The rule the serializer applies to edits: a group with a permission
+        # the actor lacks is not theirs to delete, which would leave its
+        # members within their reach
+        actor = self.request.user
+        if not actor.is_superuser and not serializers.holds_all(
+            actor, instance.permissions.all()
+        ):
+            raise PermissionDenied(
+                "You cannot delete a group with permissions you do not hold."
+            )
+        super().perform_destroy(instance)
+
 
 class PermissionViewSet(viewsets.ModelViewSet):
     queryset = Permission.objects.all()
     serializer_class = serializers.PermissionSerializer
     permission_classes = [CustomModelPermissions]
+
+    def initial(self, request, *args, **kwargs):
+        # A permission is what the groups and the users are compared by:
+        # renaming one a group already has into one the actor lacks would
+        # grant it without going through the group. Reading them is for
+        # whoever holds view_permission; writing them, for a superuser
+        super().initial(request, *args, **kwargs)
+        if (
+            request.method not in permissions.SAFE_METHODS
+            and not request.user.is_superuser
+        ):
+            raise PermissionDenied("Only a superuser can edit permissions.")
 
 
 class RegisterViewSet(viewsets.ModelViewSet):
