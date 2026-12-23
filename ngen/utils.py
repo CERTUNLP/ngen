@@ -7,9 +7,11 @@ from django.utils.text import slugify
 
 from project import settings as project_settings
 
-# A url inside a value, which may be a list of them separated by "," or ";";
-# before the "@" of the userinfo those two are part of the password
-URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://(?:[^\s/?#@]*@)?[^\s,;]+")
+# A url inside a value, which may be a list of them separated by "," or ";".
+# The userinfo runs up to the last "@" before the path, and in it those two
+# and the "@" itself are part of the password; the "//" of the next url of a
+# list is what keeps the userinfo of one from running into the other
+URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://(?:[^\s/?#]*@)?[^\s,;]+")
 SECRET_KEYS = ("password", "secret", "token", "apikey", "api_key")
 
 

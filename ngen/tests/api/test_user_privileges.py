@@ -843,6 +843,19 @@ class TestEnvironmentSecrets(SimpleTestCase):
             mask_secrets("redis://one:6379/0;redis://u:p,w@two:6379/0"),
             "redis://one:6379/0;redis://u:******@two:6379/0",
         )
+        # both at once: the userinfo ends at the last "@" before the path
+        self.assertEqual(
+            mask_secrets("redis://u:p@a,b@ngen-redis:6379/0"),
+            "redis://u:******@ngen-redis:6379/0",
+        )
+        self.assertEqual(
+            mask_secrets("redis://u:p@a;b@one:6379,redis://v:q,@r@two:6379/1"),
+            "redis://u:******@one:6379,redis://v:******@two:6379/1",
+        )
+        self.assertEqual(
+            mask_secrets("redis://one:6379,redis://u:p@a,b@two:6379"),
+            "redis://one:6379,redis://u:******@two:6379",
+        )
 
 
 class TestEnvironmentSettingsEndpoint(APITestCase):
