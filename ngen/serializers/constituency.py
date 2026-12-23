@@ -24,6 +24,8 @@ class NetworkAdminNetworkSerializer(NetworkSerializer):
     # contact. Only the ones they can read are told, as with merged events
     children = serializers.SerializerMethodField()
     parent = serializers.SerializerMethodField()
+    # The audit log is an endpoint of the analysts
+    history = None
 
     class Meta(NetworkSerializer.Meta):
         extra_kwargs = {
@@ -47,8 +49,10 @@ class NetworkAdminNetworkSerializer(NetworkSerializer):
     def get_parent(self, obj):
         if obj.parent_id is None:
             return None
-        parent = self.own_networks(models.Network.objects.filter(pk=obj.parent_id))
-        return self.link(parent.first()) if parent.exists() else None
+        parent = self.own_networks(
+            models.Network.objects.filter(pk=obj.parent_id)
+        ).first()
+        return self.link(parent) if parent else None
 
     def get_children(self, obj):
         return [
@@ -72,6 +76,8 @@ class NetworkAdminNetworkEntitySerializer(NetworkEntitySerializer):
     networks = serializers.HyperlinkedRelatedField(
         many=True, read_only=True, view_name="networkadminnetwork-detail"
     )
+    # The audit log is an endpoint of the analysts
+    history = None
 
     class Meta(NetworkEntitySerializer.Meta):
         extra_kwargs = {
@@ -135,7 +141,13 @@ class NetworkAdminContactSerializer(ContactSerializer):
     )
 
     class Meta(ContactSerializer.Meta):
-        fields = [f for f in ContactSerializer.Meta.fields if f not in ["users"]]
+        # Without the users, and without the links to the audit log and to
+        # the checks of the contact, endpoints of the analysts
+        fields = [
+            f
+            for f in ContactSerializer.Meta.fields
+            if f not in ["users", "history", "last_check"]
+        ]
         extra_kwargs = {
             "url": {"view_name": "networkadmincontact-detail"},
         }

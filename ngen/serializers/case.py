@@ -238,7 +238,17 @@ class NetworkAdminEventSerializer(NetworkAdminEventLinksMixin, EventSerializer):
         fields = [
             f
             for f in EventSerializer.Meta.fields
-            if f not in ["history", "reporter", "comments", "todos", "tasks"]
+            if f
+            not in [
+                "history",
+                "reporter",
+                "comments",
+                "todos",
+                "tasks",
+                # links to endpoints of the analysts, which answer 403
+                "artifacts",
+                "solved_marks",
+            ]
         ]
         extra_kwargs = {
             "url": {"view_name": "networkadminevent-detail"},
@@ -465,9 +475,9 @@ class NetworkAdminCaseSerializer(CaseSerializer):
     parent = serializers.SerializerMethodField()
 
     class Meta(CaseSerializer.Meta):
-        # Without the analysts, and without the template that opened the
-        # case: links to the endpoints of the analysts, which a network admin
-        # cannot follow
+        # Without the analysts, the template that opened the case and the
+        # artifacts: links to the endpoints of the analysts, which a network
+        # admin cannot follow
         fields = [
             f
             for f in CaseSerializer.Meta.fields
@@ -478,6 +488,7 @@ class NetworkAdminCaseSerializer(CaseSerializer):
                 "comments",
                 "assigned",
                 "casetemplate_creator",
+                "artifacts",
             ]
         ]
         extra_kwargs = {
@@ -519,6 +530,15 @@ class NetworkAdminCaseSerializer(CaseSerializer):
         return network_admin_detail_links(
             obj.evidence_case, self.context.get("request")
         )
+
+    def update(self, instance, validated_data):
+        """
+        The events are read only here, so there is no list of them to sync
+        the case with: the update of CaseSerializer, which takes a PUT
+        without events as a case left without them and unlinks them all,
+        those of other networks included, is skipped.
+        """
+        return super(CaseSerializer, self).update(instance, validated_data)
 
 
 class CaseSerializerReduced(
@@ -612,6 +632,8 @@ class EvidenceSerializer(AuditSerializerMixin):
 
 class NetworkAdminEvidenceSerializer(EvidenceSerializer):
     related = serializers.SerializerMethodField(read_only=True)
+    # The audit log is an endpoint of the analysts
+    history = None
 
     class Meta(EvidenceSerializer.Meta):
         extra_kwargs = {
