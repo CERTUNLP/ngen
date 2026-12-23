@@ -9,14 +9,15 @@ import EvidenceCard from "./EvidenceCard";
  * card must not offer to upload or to delete.
  */
 
-const viewFiles = vi.fn(() => null);
-
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key) => key })
 }));
-vi.mock("../Button/ViewFiles", () => ({
-  default: (props) => viewFiles(props)
+vi.mock("../../api/services/evidences", () => ({
+  deleteEvidence: vi.fn()
 }));
+vi.mock("../Modal/ModalConfirm", () => ({ default: () => null }));
+vi.mock("../Alert/Alert", () => ({ default: () => null }));
+vi.mock("../Field/DateShowField", () => ({ default: () => null }));
 
 const evidences = [{ url: "http://testserver/api/networkadmin/evidence/1/", original_filename: "own.txt" }];
 
@@ -25,7 +26,7 @@ describe("EvidenceCard", () => {
     const { container } = render(<EvidenceCard evidences={evidences} setEvidences={() => {}} />);
 
     expect(container.querySelector('input[type="file"]')).not.toBeNull();
-    expect(viewFiles).toHaveBeenLastCalledWith(expect.objectContaining({ disableDelete: undefined }));
+    expect(container.querySelector(".delete-button")).not.toBeNull();
   });
 
   it("only shows the files when it is read only", () => {
@@ -35,6 +36,7 @@ describe("EvidenceCard", () => {
 
     expect(container.querySelector('input[type="file"]')).toBeNull();
     expect(container.querySelector(".dropzone")).toBeNull();
-    expect(viewFiles).toHaveBeenLastCalledWith(expect.objectContaining({ disableDelete: true, file: evidences[0] }));
+    expect(container.querySelector(".delete-button")).toBeNull();
+    expect(container.textContent).toContain("own.txt");
   });
 });

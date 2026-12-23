@@ -2,6 +2,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.utils.translation import gettext
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
+from rest_framework.fields import empty
 from ngen.serializers.common.fields import NewTagListSerializerField
 from taggit.serializers import TaggitSerializer
 
@@ -22,11 +23,16 @@ class EvidenceSerializerMixin(AuditSerializerMixin):
     accepts_evidence = True
 
     def evidence_files(self):
-        files = self.context.get("request").FILES
-        evidence = files.getlist("evidence") if files else []
-        if evidence and not self.accepts_evidence:
+        request = self.context.get("request")
+        files = request.FILES if request else None
+        return files.getlist("evidence") if files else []
+
+    def run_validation(self, data=empty):
+        # Before anything is validated or written: the mixins around this one
+        # save tags and artifacts on their way to create() and update()
+        if not self.accepts_evidence and self.evidence_files():
             raise PermissionDenied(gettext("Evidence cannot be added from here."))
-        return evidence
+        return super().run_validation(data)
 
     def update(self, instance, validated_data):
         files = self.evidence_files()

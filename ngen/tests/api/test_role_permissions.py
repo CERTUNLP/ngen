@@ -9,6 +9,7 @@ import tempfile
 from django.contrib.auth.models import Group, Permission
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
+from django.urls import reverse
 from rest_framework.test import APIClient, APITestCase
 
 from ngen.models import (
@@ -107,7 +108,7 @@ class TestNetworkAdminEvidence(APITestCase):
     through the evidence endpoint, not as files sent with an event or a case.
     """
 
-    fixtures = FIXTURES
+    fixtures = FIXTURES + ["group.json"]
 
     @classmethod
     def setUpTestData(cls):
@@ -209,12 +210,16 @@ class TestNetworkAdminEvidence(APITestCase):
     def test_they_cannot_add_evidence_by_editing_an_event(self):
         url = f"{NETWORK_ADMIN}event/{self.event.id}/"
         response = self.client.patch(
-            url, {"notes": "with a file", "evidence": self.a_file()}, format="multipart"
+            url,
+            {"notes": "with a file", "tags": ["sneaked"], "evidence": self.a_file()},
+            format="multipart",
         )
         self.assertEqual(response.status_code, 403)
         self.assertNoNewEvidence()
+        # refused as a whole: nothing of the request was saved on the way
         self.event.refresh_from_db()
         self.assertNotEqual(self.event.notes, "with a file")
+        self.assertEqual(self.event.tags.count(), 0)
 
         # the same edition without the file goes through
         response = self.client.patch(url, {"notes": "no file"}, format="multipart")
@@ -223,13 +228,16 @@ class TestNetworkAdminEvidence(APITestCase):
         self.assertEqual(self.event.notes, "no file")
 
     def test_they_cannot_add_evidence_by_creating_an_event(self):
-        base = "http://testserver/api/"
+        def url(name, model, slug):
+            pk = model.objects.get(slug=slug).pk
+            return "http://testserver" + reverse(f"{name}-detail", kwargs={"pk": pk})
+
         data = {
             "cidr": "10.77.2.2/32",
-            "priority": f"{base}administration/priority/2/",
-            "tlp": f"{base}administration/tlp/2/",
-            "taxonomy": f"{base}taxonomy/42/",
-            "feed": f"{base}administration/feed/1/",
+            "priority": url("priority", Priority, "high"),
+            "tlp": url("tlp", Tlp, "green"),
+            "taxonomy": url("taxonomy", Taxonomy, "copyright"),
+            "feed": url("feed", Feed, "csirtamericas"),
         }
         events = Event.objects.count()
         response = self.client.post(
@@ -244,19 +252,23 @@ class TestNetworkAdminEvidence(APITestCase):
     def test_they_cannot_add_evidence_by_editing_a_case(self):
         url = f"{NETWORK_ADMIN}case/{self.case.id}/"
         response = self.client.patch(
-            url, {"name": "renamed", "evidence": self.a_file()}, format="multipart"
+            url,
+            {"name": "renamed", "tags": ["sneaked"], "evidence": self.a_file()},
+            format="multipart",
         )
         self.assertEqual(response.status_code, 403)
         self.assertNoNewEvidence()
         self.case.refresh_from_db()
         self.assertEqual(self.case.name, "theirs")
+        self.assertEqual(self.case.tags.count(), 0)
 
-    def test_an_analyst_still_adds_evidence_to_an_event(self):
-        client = client_for(User.objects.get(username="ngen"))
-        response = client.patch(
-            f"/api/event/{self.event.id}/",
-            {"evidence": self.a_file()},
-            format="multipart",
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(Evidence.objects.count(), self.evidence_count + 1)
+    def test_an_analist_still_adds_evidence_to_events_and_cases(self):
+        client = client_for(member_of("Analist", "analist"))
+        for url in (f"/api/event/{self.event.id}/", f"/api/case/{self.case.id}/"):
+            with self.subTest(url=url):
+                count = Evidence.objects.count()
+                response = client.patch(
+                    url, {"evidence": self.a_file()}, format="multipart"
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(Evidence.objects.count(), count + 1)

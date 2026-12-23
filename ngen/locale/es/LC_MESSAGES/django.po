@@ -859,7 +859,6 @@ msgstr "Configuración de analizador inválida: %(detail)s"
 msgid "Kintun requires authentication: provide api_key or both basic_auth_username and basic_auth_password"
 msgstr "Kintun requiere autenticación: provea api_key o bien basic_auth_username y basic_auth_password" 
 
-
 #: ngen/serializers/common/mixins.py
 msgid "Evidence cannot be added from here."
 msgstr "No se puede agregar evidencia desde aquí."

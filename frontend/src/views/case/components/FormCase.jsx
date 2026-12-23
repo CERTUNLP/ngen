@@ -787,8 +787,8 @@ const FormCase = (props) => {
       {props.disableEvidence ? (
         ""
       ) : (
-        // A network admin reads the evidence: the api refuses theirs, so the
-        // card has no upload or delete controls for them
+        // A network admin reads the evidence and does not add or delete it:
+        // in their views the card has no upload or delete controls
         <EvidenceCard
           evidences={evidences}
           setEvidences={setEvidences}
