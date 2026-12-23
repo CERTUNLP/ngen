@@ -1310,6 +1310,11 @@
     "name": "Analist",
     "permissions": [
       [
+        "view_analyzermapping",
+        "ngen",
+        "analyzermapping"
+      ],
+      [
         "view_eventanalysis",
         "ngen",
         "eventanalysis"
@@ -2652,6 +2657,11 @@
   "fields": {
     "name": "Network Admin",
     "permissions": [
+      [
+        "use_stringidentifier",
+        "ngen",
+        "custompermissionsupport"
+      ],
       [
         "view_group",
         "auth",

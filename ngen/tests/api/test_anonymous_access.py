@@ -297,6 +297,10 @@ class TestPermissionsNowCheckedAreGranted(TestCase):
         direct = user_with("direct", "change_network")
         retester = user_with("retester", "can_retest_event")
         reader = user_with("reader", "view_event")
+        # the network admin forms identify addresses as well
+        network_admins = Group.objects.create(name="network admins")
+        network_admins.permissions.set([perm("change_network_network_admin")])
+        reports = user_with("reports", "add_event_network_admin")
 
         migration = import_module("ngen.migrations.0040_remove_comments")
         migration.grant_permissions_now_checked(apps, None)
@@ -309,5 +313,34 @@ class TestPermissionsNowCheckedAreGranted(TestCase):
         self.assertTrue(grouped.has_perm("ngen.use_stringidentifier"))
         self.assertTrue(direct.user_permissions.filter(pk=identify.pk).exists())
         self.assertFalse(reader.has_perm("ngen.use_stringidentifier"))
+        self.assertTrue(network_admins.permissions.filter(pk=identify.pk).exists())
+        self.assertTrue(reports.has_perm("ngen.use_stringidentifier"))
+        # whoever retests reads the results and the mappings the card offers
         self.assertTrue(retester.has_perm("ngen.view_eventanalysis"))
+        self.assertTrue(retester.has_perm("ngen.view_analyzermapping"))
         self.assertFalse(direct.has_perm("ngen.view_eventanalysis"))
+        self.assertFalse(direct.has_perm("ngen.view_analyzermapping"))
+        self.assertFalse(reader.has_perm("ngen.view_analyzermapping"))
+
+    def test_the_migration_grants_nothing_twice(self):
+        retester = user_with("retester", "can_retest_event")
+        migration = import_module("ngen.migrations.0040_remove_comments")
+        migration.grant_permissions_now_checked(apps, None)
+        migration.grant_permissions_now_checked(apps, None)
+        self.assertEqual(
+            sorted(retester.user_permissions.values_list("codename", flat=True)),
+            ["can_retest_event", "view_analyzermapping", "view_eventanalysis"],
+        )
+
+    def test_the_migration_skips_a_permission_that_does_not_exist_yet(self):
+        # A fresh database: the permissions are created after the migrations
+        creator = user_with("creator", "add_event")
+        Permission.objects.filter(
+            codename__in=["use_stringidentifier", "view_analyzermapping"]
+        ).delete()
+        migration = import_module("ngen.migrations.0040_remove_comments")
+        migration.grant_permissions_now_checked(apps, None)
+        self.assertEqual(
+            list(creator.user_permissions.values_list("codename", flat=True)),
+            ["add_event"],
+        )
