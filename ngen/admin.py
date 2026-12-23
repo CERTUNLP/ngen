@@ -1,11 +1,13 @@
+from django import forms
 from django.contrib import admin
-from django.contrib.auth.admin import UserAdmin
+from django.contrib.auth.admin import GroupAdmin, UserAdmin
+from django.contrib.auth.models import Group
 from taggit.models import (
     Tag as TagOriginal,
 )  #  Import the original Tag model from taggit
 
 from ngen.models import *
-from ngen.serializers.auth import UserSerializer
+from ngen.serializers.auth import UserSerializer, holds_all
 
 
 class NetworkAdmin(admin.ModelAdmin):
@@ -49,6 +51,34 @@ class NgenUserAdmin(UserAdmin):
         return fields
 
 
+class NgenGroupAdmin(GroupAdmin):
+    """
+    The rule of the api for groups: a staff member who is not a superuser
+    only adds to a group the permissions they hold, or they would add to
+    their own group whatever they lack.
+    """
+
+    def get_form(self, request, obj=None, change=False, **kwargs):
+        form = super().get_form(request, obj, change=change, **kwargs)
+        actor = request.user
+        if actor.is_superuser:
+            return form
+
+        class HeldPermissionsForm(form):
+            def clean_permissions(self):
+                permissions = self.cleaned_data["permissions"]
+                current = (
+                    set(self.instance.permissions.all()) if self.instance.pk else set()
+                )
+                if not holds_all(actor, set(permissions) - current):
+                    raise forms.ValidationError(
+                        "You can only add permissions you hold."
+                    )
+                return permissions
+
+        return HeldPermissionsForm
+
+
 class EventAdmin(admin.ModelAdmin):
     readonly_fields = ["parent"]
 
@@ -63,6 +93,8 @@ admin.site.register(Feed)
 admin.site.register(Priority)
 admin.site.register(Tlp)
 admin.site.register(User, NgenUserAdmin)
+admin.site.unregister(Group)
+admin.site.register(Group, NgenGroupAdmin)
 
 # announcement
 admin.site.register(Announcement)

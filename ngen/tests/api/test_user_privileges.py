@@ -489,6 +489,137 @@ class TestUserAdministration(APITestCase):
         self.assertNotIn("et-123", changes)
 
 
+class TestGroupAdministration(APITestCase):
+    """
+    A group hands its permissions to its members: editing groups does not
+    include adding to one what the editor lacks.
+    """
+
+    fixtures = FIXTURES
+
+    def setUp(self):
+        # as the Analist group that is shipped: it edits users and groups
+        self.group = Group.objects.create(name="Analist")
+        for codename in ("view_group", "add_group", "change_group", "change_user"):
+            self.group.permissions.add(Permission.objects.get(codename=codename))
+        self.analist = user_with("analist")
+        self.analist.groups.add(self.group)
+        self.client = client_for(self.analist)
+        self.superuser = User.objects.get(username="ngen")
+
+    @staticmethod
+    def urls(*codenames):
+        return [
+            f"http://testserver/api/permission/{permission.pk}/"
+            for permission in Permission.objects.filter(codename__in=codenames)
+        ]
+
+    def held(self):
+        return list(self.group.permissions.values_list("codename", flat=True))
+
+    def test_an_analist_does_not_add_to_their_group_what_they_lack(self):
+        page = f"/api/groups/{self.group.pk}/"
+        for method in (self.client.patch, self.client.put):
+            with self.subTest(method=method.__name__):
+                response = method(
+                    page,
+                    {
+                        "name": "Analist",
+                        "permissions": self.urls(*self.held(), "change_constance"),
+                    },
+                    format="json",
+                )
+                self.assertEqual(response.status_code, 400, response.data)
+                self.assertIn("permissions", response.data)
+        self.assertFalse(
+            User.objects.get(pk=self.analist.pk).has_perm("constance.change_constance")
+        )
+
+    def test_what_the_group_has_is_sent_back_and_what_one_holds_is_added(self):
+        page = f"/api/groups/{self.group.pk}/"
+        response = self.client.put(
+            page,
+            {"name": "Analists", "permissions": self.urls(*self.held())},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        # held on their own, not through the group
+        self.analist.user_permissions.add(Permission.objects.get(codename="view_user"))
+        client = client_for(User.objects.get(pk=self.analist.pk))
+        response = client.patch(
+            page,
+            {"permissions": self.urls(*self.held(), "view_user")},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertIn("view_user", self.held())
+        # and anything can be taken away
+        response = client.patch(
+            page, {"permissions": self.urls("view_group", "change_group")}, format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(sorted(self.held()), ["change_group", "view_group"])
+
+    def test_a_group_of_another_or_a_new_one_follows_the_rule_too(self):
+        other = Group.objects.create(name="Elsewhere")
+        response = self.client.patch(
+            f"/api/groups/{other.pk}/",
+            {"permissions": self.urls("delete_user")},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400, response.data)
+        response = self.client.post(
+            "/api/groups/",
+            {"name": "Mine", "permissions": self.urls("delete_user")},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(Group.objects.filter(name="Mine").exists())
+        response = self.client.post(
+            "/api/groups/",
+            {"name": "Mine", "permissions": self.urls("change_user")},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+
+    def test_a_superuser_gives_a_group_anything(self):
+        response = client_for(self.superuser).patch(
+            f"/api/groups/{self.group.pk}/",
+            {"permissions": self.urls(*self.held(), "change_constance")},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertIn("change_constance", self.held())
+
+    def test_the_admin_site_follows_the_same_rule(self):
+        self.analist.is_staff = True
+        self.analist.save()
+        web = APIClient()
+        web.force_login(self.analist)
+        page = f"/api/admin/auth/group/{self.group.pk}/change/"
+        pks = lambda *codenames: list(
+            Permission.objects.filter(codename__in=codenames).values_list(
+                "pk", flat=True
+            )
+        )
+        response = web.post(
+            page,
+            {"name": "Analist", "permissions": pks(*self.held(), "change_constance")},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "You can only add permissions you hold.")
+        self.assertNotIn("change_constance", self.held())
+        response = web.post(page, {"name": "Analist", "permissions": pks(*self.held())})
+        self.assertEqual(response.status_code, 302)
+        web.force_login(self.superuser)
+        response = web.post(
+            page,
+            {"name": "Analist", "permissions": pks(*self.held(), "change_constance")},
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("change_constance", self.held())
+
+
 class TestOwnProfile(APITestCase):
     fixtures = FIXTURES
 

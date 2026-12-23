@@ -33,6 +33,16 @@ def permission_names(permissions):
     }
 
 
+def holds_all(actor, permissions):
+    """
+    Whether the actor holds every one of the given Permission objects, on
+    their own or through a group.
+    """
+    if actor is None:
+        return not permissions
+    return permission_names(permissions) <= set(actor.get_all_permissions())
+
+
 def current_session(request):
     """
     The jti of the refresh token of the session that made the request: the
@@ -209,9 +219,8 @@ class UserSerializer(serializers.HyperlinkedModelSerializer):
             current = (
                 set(self.instance.user_permissions.all()) if self.instance else set()
             )
-            held = actor.get_all_permissions() if actor is not None else set()
             added = set(attrs["user_permissions"]) - current
-            if not permission_names(added) <= held:
+            if not holds_all(actor, added):
                 errors["user_permissions"] = "You can only add permissions you hold."
 
         if errors:
@@ -377,6 +386,27 @@ class GroupSerializer(AuditSerializerMixin):
     class Meta:
         model = Group
         fields = "__all__"
+
+    def validate(self, attrs):
+        """
+        A group hands its permissions to its members, so the rule of the
+        users holds here too: only a superuser adds to a group a permission
+        they do not hold. Otherwise whoever edits groups would add to their
+        own whatever they lack. The ones the group already has are sent
+        back unchanged by the form and pass, and any can be taken away.
+        """
+        attrs = super().validate(attrs)
+        request = self.context.get("request")
+        actor = getattr(request, "user", None)
+        if actor is not None and actor.is_superuser:
+            return attrs
+        if "permissions" in attrs:
+            current = set(self.instance.permissions.all()) if self.instance else set()
+            if not holds_all(actor, set(attrs["permissions"]) - current):
+                raise ValidationError(
+                    {"permissions": "You can only add permissions you hold."}
+                )
+        return attrs
 
 
 class GroupMinifiedSerializer(AuditSerializerMixin):
