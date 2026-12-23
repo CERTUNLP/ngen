@@ -87,12 +87,13 @@ docker compose -f docker-compose.dev.yml up
 ```bash
 python manage.py migrate            # the entrypoint of the image already runs it
 python manage.py syncgroups --dry-run   # what the shipped groups would be granted
-python manage.py syncgroups         # grant it; permissions added by hand are kept
+python manage.py syncgroups         # grant it; nothing is revoked
 ```
 
-- A release that splits a permission grants the new ones, in its migration, to every group and user that held the old one, so nobody loses what they could do. `syncgroups` adds what a release gives to the shipped groups (`ngen/fixtures/group.json`), which is only loaded on a brand new installation.
+- A release that splits a permission grants the new ones, in its migration, to every group and user that held the old one, so nobody loses what they could do.
+- `syncgroups` brings the shipped groups in line with `ngen/fixtures/group.json`, which is only loaded on a brand new installation. It grants every permission the fixture gives to a group and the group does not hold, including the ones an administrator took away on purpose, and creates a shipped group again if it was deleted; it never revokes anything unless `--prune` is given. Look at `--dry-run` first, and use `--group <name>` to bring only one group in line.
 - The web interface receives the permissions of a user when they log in and keeps that list for the whole session; reloading the page or renewing the token does not refresh it. After an upgrade, or after any change to the permissions of a user or of one of their groups, the user has to **log out and log in again** to see the buttons and menus of the permissions they were granted. The API checks the permissions on every request, so only what is shown is out of date, never what is allowed.
-- Email queue: sending, resending and retrying a message need `send_emailmessage`, discarding a pending one `discard_emailmessage` and cancelling one on its way `cancel_emailmessage`. Queueing (`add_emailmessage`) or editing (`change_emailmessage`) a message does not open any of them.
+- Email queue: sending, resending and retrying a message need `send_emailmessage`, discarding a pending one `discard_emailmessage` and cancelling one on its way `cancel_emailmessage`. Composing a new message through the API needs `add_emailmessage` together with `send_emailmessage`. Queueing (`add_emailmessage`) or editing (`change_emailmessage`) a message does not open any of them, and the status of a message cannot be written: only the actions move it.
 
 ### Detailed configuration
 
