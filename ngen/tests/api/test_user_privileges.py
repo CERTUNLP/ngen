@@ -15,7 +15,7 @@ from django.contrib.auth.models import Group, Permission
 from django.test import RequestFactory, SimpleTestCase
 from rest_framework.test import APIClient, APITestCase
 from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken
-from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
 from ngen.models import Analyzer, User
 from ngen.tokens import SessionRefreshToken
@@ -362,6 +362,36 @@ class TestUserAdministration(APITestCase):
         self.assertFalse(is_revoked(renewed))
         self.assertTrue(is_revoked(first))
         self.assertTrue(is_revoked(other))
+
+    def test_a_session_renewed_with_the_token_in_the_body_is_kept_too(self):
+        # The integrations that do not keep a cookie: the refresh token
+        # travels in the body of /api/token/ and /api/token/refresh/
+        client = APIClient()
+        response = client.post(
+            "/api/token/", {"username": "useradmin", "password": "Secret1!x"}
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        first = RefreshToken(response.data["refresh"])
+        self.assertEqual(AccessToken(response.data["access"])["sid"], first["jti"])
+        response = client.post("/api/token/refresh/", {"refresh": str(first)})
+        self.assertEqual(response.status_code, 200, response.data)
+        renewed = RefreshToken(response.data["refresh"])
+        self.assertNotEqual(first["jti"], renewed["jti"])
+        # the access token names the session that is live, not the rotated one
+        self.assertEqual(AccessToken(response.data["access"])["sid"], renewed["jti"])
+        other = RefreshToken.for_user(self.admin)
+
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {response.data['access']}")
+        response = client.patch(
+            f"/api/user/{self.admin.pk}/", {"password": "Another1!x"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertFalse(is_revoked(renewed))
+        self.assertTrue(is_revoked(first))
+        self.assertTrue(is_revoked(other))
+        # and the revoked ones no longer renew
+        response = client.post("/api/token/refresh/", {"refresh": str(other)})
+        self.assertEqual(response.status_code, 401, response.data)
 
     def test_a_user_beyond_reach_is_not_edited_at_all(self):
         # Whoever holds something the actor does not is out of reach: taking
