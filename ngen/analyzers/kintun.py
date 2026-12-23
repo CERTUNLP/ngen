@@ -45,12 +45,16 @@ class KintunAdapter(BaseAnalyzerAdapter):
                 return redirected
         return response
 
-    def _base_url(self):
-        host = self.config["host"]
-        port = self.config.get("port")
-        scheme = "https" if self.config.get("ssl", True) else "http"
+    @classmethod
+    def destination(cls, config):
+        host = config.get("host") or ""
+        port = config.get("port")
+        scheme = "https" if config.get("ssl", True) else "http"
         authority = f"{host}:{port}" if port else host
-        return f"{scheme}://{authority}/api"
+        return f"{scheme}://{authority}"
+
+    def _base_url(self):
+        return f"{self.destination(self.config)}/api"
 
     def get_vuln_choices(self):
         try:
