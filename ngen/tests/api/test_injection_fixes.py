@@ -365,6 +365,34 @@ class TestTeamLogo(APITestCase):
         self.assertEqual(self.client.put(url, {"file": text}).status_code, 400)
         self.assertFalse(os.path.exists(self.logo_path))
 
+    def test_an_upload_over_the_size_limit_is_refused(self):
+        # refused by its size, before anything is decoded: a valid png header
+        # followed by more bytes than a logo may have
+        header = self.png().getvalue()
+        big = io.BytesIO(header + b"0" * (2 * 1024 * 1024 + 1 - len(header)))
+        big.name = "big.png"
+        response = self.client.put("/api/constance/upload/team_logo", {"file": big})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("2 MB", response.data["detail"])
+        self.assertFalse(os.path.exists(self.logo_path))
+
+    def test_an_svg_or_another_format_is_not_uploaded(self):
+        url = "/api/constance/upload/team_logo"
+        svg = io.BytesIO(
+            b'<?xml version="1.0"?>'
+            b'<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">'
+            b"<script>alert(1)</script></svg>"
+        )
+        svg.name = "logo.svg"
+        self.assertEqual(self.client.put(url, {"file": svg}).status_code, 400)
+        # an image, but not of a format the logo is served as
+        bmp = io.BytesIO()
+        Image.new("RGB", (4, 4)).save(bmp, format="BMP")
+        bmp.seek(0)
+        bmp.name = "logo.png"
+        self.assertEqual(self.client.put(url, {"file": bmp}).status_code, 400)
+        self.assertFalse(os.path.exists(self.logo_path))
+
     def test_uploading_an_image_works(self):
         response = self.client.put(
             "/api/constance/upload/team_logo", {"file": self.png()}
