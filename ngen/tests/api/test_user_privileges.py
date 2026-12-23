@@ -829,6 +829,18 @@ class TestGroupAdministration(APITestCase):
         for page in pages:
             with self.subTest(page=page, user="superuser"):
                 self.assertEqual(web.get(f"/api/admin/{page}").status_code, 200)
+        # whatever else those packages register is closed the same way
+        from ngen.admin import SuperuserOnlyAdmin
+        from ngen.admin_site import NgenAdminSite
+
+        self.assertIsInstance(admin.site, NgenAdminSite)
+        for model, registered in admin.site._registry.items():
+            if model._meta.app_label in (
+                "authtoken",
+                "token_blacklist",
+                "django_celery_beat",
+            ):
+                self.assertIsInstance(registered, SuperuserOnlyAdmin, model)
 
 
 class TestOwnProfile(APITestCase):
@@ -917,7 +929,8 @@ class TestAnalyzerSecrets(APITestCase):
         for moved in (
             {"host": "evil.test"},
             {"host": "kintun.test", "port": 8443},
-            {"host": "kintun.test", "ssl": True},
+            # in clear: without the field the analyzer goes over https
+            {"host": "kintun.test", "ssl": False},
         ):
             with self.subTest(moved=moved):
                 response = self.client.patch(
@@ -929,6 +942,25 @@ class TestAnalyzerSecrets(APITestCase):
                 self.assertIn("api_key", response.data["config"])
                 self.analyzer.refresh_from_db()
                 self.assertEqual(self.analyzer.config["host"], "kintun.test")
+        # said another way the destination is the same, and the mask stands
+        Analyzer.objects.filter(pk=self.analyzer.pk).update(
+            config={"host": "kintun.test", "port": 8443, "api_key": "s3cret"}
+        )
+        response = self.client.patch(
+            f"/api/analyzer/{self.analyzer.pk}/",
+            {
+                "config": {
+                    "host": "kintun.test",
+                    "port": "8443",
+                    "ssl": True,
+                    "api_key": "******",
+                }
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.analyzer.refresh_from_db()
+        self.assertEqual(self.analyzer.config["api_key"], "s3cret")
         # with the credential entered again it moves
         response = self.client.patch(
             f"/api/analyzer/{self.analyzer.pk}/",
