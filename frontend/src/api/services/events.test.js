@@ -97,4 +97,9 @@ describe("getEventChildren", () => {
 
     expect(get).toHaveBeenCalledWith("http://localhost/api/networkadmin/event/?parent=7&page_size=100&page=1");
   });
+
+  it("refuses a URL that is not the one of an event", async () => {
+    await expect(getEventChildren("http://localhost/api/event/")).rejects.toThrow("Not the URL of an event");
+    expect(get).not.toHaveBeenCalled();
+  });
 });

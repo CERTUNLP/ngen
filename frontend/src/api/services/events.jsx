@@ -82,7 +82,9 @@ const getEvent = (url) => {
 // Events merged directly into the given one, from the listing of the API that event was read from
 // (the regular one or the one of the network admins), going through all its pages
 const getEventChildren = async (parentUrl) => {
-  const [, listUrl, id] = parentUrl.match(/^(.*\/)(\d+)\/?$/);
+  const match = String(parentUrl).match(/^(.*\/)(\d+)\/?$/);
+  if (!match) throw new Error(`Not the URL of an event: ${parentUrl}`);
+  const [, listUrl, id] = match;
   const children = [];
   let page = 1;
   let response;

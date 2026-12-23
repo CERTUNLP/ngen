@@ -310,8 +310,9 @@ const ListEvent = ({ routeParams }) => {
         if (missing.length > 0) {
           setSelectedEvent((prev) => prev.filter((url) => !missing.includes(url)));
           if (missing.length === snapshot.length) {
-            // Nothing left to delete: say so instead of doing nothing
-            setAlert(t("ngen.delete.events.already_deleted"), "success", "event");
+            // Nothing left to delete: say so instead of doing nothing. A 404 means deleted, or for a
+            // network admin out of their reach, hence the neutral wording
+            setAlert(t("ngen.delete.events.unavailable"), "success", "event");
             reloadPage();
             return;
           }
