@@ -16,12 +16,15 @@ from constance.signals import config_updated
 from django.contrib.auth.models import Permission
 from django.conf import settings
 from django.test import TestCase, override_settings
+import requests
+import whoisit
 from PIL import Image
 from rest_framework.test import APIClient, APITestCase
 
 from ngen import tasks
 from ngen.models import EmailMessage, User
-from ngen.services.contact_lookup import ContactLookupService
+from ngen.models.common.parsing import StringType
+from ngen.services.contact_lookup import ContactLookupService, PublicSession
 from ngen.templatetags.ngen_tags import encode_static, render_report_content
 
 FIXTURES = ["tests/priority.json", "tests/user.json"]
@@ -528,3 +531,329 @@ class TestContactLookup(APITestCase):
         get.assert_not_called()
         # resolved once, not once to validate and once more to fetch
         self.assertEqual(resolve.call_count, 1)
+
+    def test_the_host_checked_is_the_one_requests_connects_to(self):
+        # urlparse reads example.com in these, requests connects to what
+        # comes before the backslash: every name resolves to a public
+        # address here, so only the reading of the url can refuse them
+        public = [(2, 1, 6, "", ("93.184.216.34", 0))]
+        validate = ContactLookupService.validate_securitytxt_url
+        with patch(
+            "ngen.services.contact_lookup.socket.getaddrinfo", return_value=public
+        ) as resolve:
+            for url in (
+                "http://127.0.0.1\\@example.com/.well-known/security.txt",
+                "http://127.0.0.1:6379\\@example.com/",
+                "http://ngen-redis:6379\\@example.com/",
+                "http://example.com\\.intranet.test/",
+                # a user in the url is never needed for a security.txt
+                "http://user@example.com/.well-known/security.txt",
+                "http://user:secret@example.com/.well-known/security.txt",
+                "http://example.com:80@127.0.0.1/",
+                # blanks and control characters are read differently too
+                "http://example.com\t@127.0.0.1/",
+                "http://exam ple.com/.well-known/security.txt",
+                "http://example.com/\r\nHost: intranet.test",
+                "//example.com/.well-known/security.txt",
+                "",
+                None,
+            ):
+                self.assertFalse(validate(url), url)
+            resolve.assert_not_called()
+            # a name is asked for as requests writes it
+            self.assertEqual(
+                ContactLookupService.checked_public_url("https://b\u00fccher.example/"),
+                "https://xn--bcher-kva.example/",
+            )
+            # what is requested is the url as requests writes it
+            self.assertEqual(
+                ContactLookupService.checked_public_url(
+                    "HTTPS://Example.COM/.well-known/security.txt"
+                ),
+                "https://example.com/.well-known/security.txt",
+            )
+
+    def test_a_redirect_cannot_hide_a_private_host_behind_a_backslash(self):
+        # The page of a public host answers with a redirect that urlparse
+        # reads as going to example.com and requests as going to 127.0.0.1
+        public = [(2, 1, 6, "", ("93.184.216.34", 0))]
+        for location in (
+            # a public host, but not on a web port
+            "http://example.com:6379/",
+            # not a url at all
+            "//[x",
+            "http://127.0.0.1:6379\\@example.com/",
+            "http://127.0.0.1\\@example.com/.well-known/security.txt",
+            "//127.0.0.1\\@example.com/",
+            "http://user@example.com/security.txt",
+        ):
+            with self.subTest(location=location), patch(
+                "ngen.services.contact_lookup.socket.getaddrinfo", return_value=public
+            ), patch("ngen.services.contact_lookup.requests.get") as get:
+                response = get.return_value.__enter__.return_value
+                response.status_code = 302
+                response.headers = {"Location": location}
+                result = ContactLookupService.securitytxt_lookup(
+                    "example.com", "DOMAIN"
+                )
+                self.assertEqual(result, {"error": "No security.txt found."})
+                # the redirect is not followed: only the first page was asked
+                self.assertEqual(get.call_count, 1)
+                self.assertEqual(
+                    get.call_args.args[0],
+                    "https://example.com/.well-known/security.txt",
+                )
+
+    def test_a_redirect_without_a_location_is_not_asked_again(self):
+        public = [(2, 1, 6, "", ("93.184.216.34", 0))]
+        with patch(
+            "ngen.services.contact_lookup.socket.getaddrinfo", return_value=public
+        ), patch("ngen.services.contact_lookup.requests.get") as get:
+            response = get.return_value.__enter__.return_value
+            response.status_code = 302
+            response.headers = {}
+            result = ContactLookupService.securitytxt_lookup("example.com", "DOMAIN")
+        self.assertEqual(result, {"error": "No security.txt found."})
+        self.assertEqual(get.call_count, 1)
+
+    def test_a_charset_that_does_not_exist_is_read_as_utf8(self):
+        final = MagicMock(status_code=200, encoding="x-bogus")
+        final.raw.read.return_value = b"Contact: mailto:abuse@example.com\n"
+        with patch(
+            "ngen.services.contact_lookup.socket.getaddrinfo",
+            return_value=[(2, 1, 6, "", ("93.184.216.34", 0))],
+        ), patch("ngen.services.contact_lookup.requests.get") as get:
+            get.return_value.__enter__.return_value = final
+            result = ContactLookupService.securitytxt_lookup("example.com", "DOMAIN")
+        self.assertEqual(result["abuse_emails"], ["abuse@example.com"])
+
+    def test_a_second_redirect_is_not_followed(self):
+        public = [(2, 1, 6, "", ("93.184.216.34", 0))]
+        with patch(
+            "ngen.services.contact_lookup.socket.getaddrinfo", return_value=public
+        ), patch("ngen.services.contact_lookup.requests.get") as get:
+            response = get.return_value.__enter__.return_value
+            response.status_code = 302
+            response.headers = {"Location": "https://other.example/security.txt"}
+            result = ContactLookupService.securitytxt_lookup("example.com", "DOMAIN")
+        self.assertEqual(result, {"error": "No security.txt found."})
+        self.assertEqual(get.call_count, 2)
+
+    def test_only_a_global_unicast_address_is_public(self):
+        def answer(address):
+            return [(10 if ":" in address else 2, 1, 6, "", (address, 0))]
+
+        for address, public in (
+            ("93.184.216.34", True),
+            ("2606:4700:4700::1111", True),
+            ("224.0.0.1", False),
+            ("ff02::1", False),
+            ("64:ff9b::a00:1", False),
+            ("::127.0.0.1", False),
+            ("::ffff:0:10.0.0.1", False),
+            ("fec0::1", False),
+            ("2002:a00:1::1", False),
+            ("2002:5db8:d822::1", False),
+            ("fc00::1", False),
+            ("::ffff:10.0.0.1", False),
+            ("::ffff:93.184.216.34", False),
+            ("100.64.0.1", False),
+            ("169.254.169.254", False),
+            ("fe80::1", False),
+            ("0.0.0.0", False),
+        ):
+            with self.subTest(address=address), patch(
+                "ngen.services.contact_lookup.socket.getaddrinfo",
+                return_value=answer(address),
+            ):
+                self.assertEqual(
+                    ContactLookupService.is_public_host("name.test"), public
+                )
+        # one private address among the answers is enough to refuse the name
+        with patch(
+            "ngen.services.contact_lookup.socket.getaddrinfo",
+            return_value=answer("93.184.216.34") + answer("10.0.0.1"),
+        ):
+            self.assertFalse(ContactLookupService.is_public_host("name.test"))
+
+    def test_the_page_is_read_up_to_a_limit(self):
+        final = MagicMock(status_code=200, encoding="utf-8")
+        final.raw.read.return_value = b"Contact: mailto:abuse@example.com\n"
+        with patch(
+            "ngen.services.contact_lookup.socket.getaddrinfo",
+            return_value=[(2, 1, 6, "", ("93.184.216.34", 0))],
+        ), patch("ngen.services.contact_lookup.requests.get") as get:
+            get.return_value.__enter__.return_value = final
+            result = ContactLookupService.securitytxt_lookup("example.com", "DOMAIN")
+        self.assertEqual(result["abuse_emails"], ["abuse@example.com"])
+        final.raw.read.assert_called_once_with(64 * 1024, decode_content=True)
+        self.assertTrue(get.call_args.kwargs["stream"])
+
+
+class TestRdapLookup(TestCase):
+    """
+    whoisit follows the redirects of a registry and the link to the registrar
+    on its own: it is given a session that only reaches public hosts.
+    """
+
+    PUBLIC = [(2, 1, 6, "", ("93.184.216.34", 0))]
+    PRIVATE = [(2, 1, 6, "", ("10.0.0.1", 0))]
+
+    def resolve(self, hostname, *args):
+        if hostname in ("intranet.test", "127.0.0.1"):
+            return self.PRIVATE
+        return self.PUBLIC
+
+    def answer(self, status_code, location=None):
+        response = requests.Response()
+        response.status_code = status_code
+        response.raw = io.BytesIO(b"{}")
+        if location:
+            response.headers["Location"] = location
+        return response
+
+    def test_a_host_that_is_not_public_is_not_asked(self):
+        with patch(
+            "ngen.services.contact_lookup.socket.getaddrinfo", side_effect=self.resolve
+        ), patch("requests.adapters.HTTPAdapter.send") as send:
+            for url in (
+                "https://intranet.test/domain/example.com",
+                "http://127.0.0.1:9200/_cat/indices",
+                "https://rdap.example:8443/domain/example.com",
+                "https://127.0.0.1\\@rdap.example/domain/example.com",
+            ):
+                with self.subTest(url=url), PublicSession() as session:
+                    with self.assertRaises(requests.exceptions.InvalidURL):
+                        session.get(url)
+            send.assert_not_called()
+
+    def test_a_public_host_is_asked(self):
+        with patch(
+            "ngen.services.contact_lookup.socket.getaddrinfo", side_effect=self.resolve
+        ), patch(
+            "requests.adapters.HTTPAdapter.send", return_value=self.answer(200)
+        ) as send, PublicSession() as session:
+            response = session.get("https://rdap.example/domain/example.com")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(send.call_count, 1)
+
+    def test_a_redirect_is_only_followed_to_a_public_host(self):
+        for location in (
+            "http://intranet.test/domain/example.com",
+            "http://127.0.0.1:9200\\@rdap.example/",
+        ):
+            with self.subTest(location=location), patch(
+                "ngen.services.contact_lookup.socket.getaddrinfo",
+                side_effect=self.resolve,
+            ), patch(
+                "requests.adapters.HTTPAdapter.send",
+                return_value=self.answer(302, location),
+            ) as send, PublicSession() as session:
+                with self.assertRaises(requests.exceptions.InvalidURL):
+                    session.get("https://rdap.example/domain/example.com")
+                # the redirect was read and its target never asked
+                self.assertEqual(send.call_count, 1)
+
+    def rdap_answer(self, request, related=None):
+        body = {"objectClassName": "domain", "handle": "X-1", "ldhName": "example.com"}
+        if related:
+            body["links"] = [{"rel": "related", "href": related}]
+        response = self.answer(200)
+        response.raw = io.BytesIO(json.dumps(body).encode())
+        response.headers["Content-Type"] = "application/rdap+json"
+        response.url = request.url
+        return response
+
+    def rdap_lookup(self, related):
+        """
+        The urls asked by a lookup of example.com, by whoisit itself, whose
+        registry answers with a link to ``related``, and its result.
+        """
+        asked = []
+
+        def send(request, **kwargs):
+            asked.append(request.url)
+            return self.rdap_answer(request, related if len(asked) == 1 else None)
+
+        registry = "https://rdap.example/domain/example.com"
+        with patch(
+            "ngen.services.contact_lookup.socket.getaddrinfo", side_effect=self.resolve
+        ), patch("whoisit.bootstrap"), patch(
+            "whoisit.build_query", return_value=("GET", registry, True)
+        ), patch(
+            "requests.adapters.HTTPAdapter.send", side_effect=send
+        ):
+            result = ContactLookupService.rdap_lookup("example.com", StringType.DOMAIN)
+        return asked, result
+
+    def test_whoisit_asks_through_the_session(self):
+        # whoisit keeps a session of its own: the lookup has to end up asking
+        # through ours, which is what refuses a host that is not public
+        session = whoisit.utils._default_session["secure"]
+        self.addCleanup(whoisit.utils._default_session.__setitem__, "secure", session)
+        registry = "https://rdap.example/domain/example.com"
+        registrar = "https://rdap.registrar.example/domain/example.com"
+
+        asked, result = self.rdap_lookup(registrar)
+        self.assertEqual(asked, [registry, registrar])
+        self.assertNotIn("error", result)
+        self.assertIs(
+            whoisit.utils._default_session["secure"],
+            ContactLookupService.RDAP_SESSION,
+        )
+
+        for related in (
+            "http://intranet.test:9200/_cat/indices",
+            "https://intranet.test/domain/example.com",
+            "http://127.0.0.1:6379\\@rdap.registrar.example/",
+        ):
+            with self.subTest(related=related):
+                asked, result = self.rdap_lookup(related)
+                # the link of the registry is read and never asked
+                self.assertEqual(asked, [registry])
+                self.assertIn("error", result)
+
+    def test_every_kind_of_rdap_lookup_is_given_the_session(self):
+        for query, str_type, function in (
+            ("example.com", StringType.DOMAIN, "domain"),
+            ("93.184.216.34", StringType.IP4HOST, "ip"),
+            ("AS64496", StringType.ASN, "asn"),
+        ):
+            with self.subTest(function=function), patch(
+                "ngen.services.contact_lookup.whoisit.bootstrap"
+            ), patch(
+                f"ngen.services.contact_lookup.whoisit.{function}",
+                return_value={"entities": {}},
+            ) as lookup:
+                result = ContactLookupService.rdap_lookup(query, str_type)
+                self.assertEqual(result, {"raw": {"entities": {}}, "abuse_emails": []})
+                self.assertEqual(lookup.call_args.args, (query,))
+                self.assertIsInstance(lookup.call_args.kwargs["session"], PublicSession)
+
+    def test_a_name_of_the_deployment_is_not_resolved_for_the_user(self):
+        # "redis" is a domain for the lookup and resolves inside the
+        # deployment: its address is not shown nor looked up
+        looked_up = []
+
+        def lookup(query, str_type, url=None):
+            looked_up.append(query)
+            return {"query": query, "abuse_emails": []}
+
+        with patch.object(
+            ContactLookupService, "get_contact_info_of_type", side_effect=lookup
+        ), patch.object(ContactLookupService, "resolve_ip", return_value="10.0.0.5"):
+            result = ContactLookupService.get_contact_info_external(
+                "intranet.example.com", scope="external"
+            )
+        self.assertNotIn("solved_domain", result)
+        self.assertNotIn("10.0.0.5", looked_up)
+        self.assertNotIn("10.0.0.5", str(result))
+        with patch.object(
+            ContactLookupService, "get_contact_info_of_type", side_effect=lookup
+        ), patch.object(
+            ContactLookupService, "resolve_ip", return_value="93.184.216.34"
+        ):
+            result = ContactLookupService.get_contact_info_external(
+                "www.example.com", scope="external"
+            )
+        self.assertEqual(result["solved_domain"]["query"], "93.184.216.34")
