@@ -513,8 +513,17 @@ class TestUserAdministration(APITestCase):
         self.assertTrue(entries.exists())
         changes = " ".join(str(e.changes) for e in entries)
         self.assertIn("Logged", changes)
-        self.assertIn("password", changes)
-        self.assertNotIn(self.target.password, changes)
+        # the entry says the password changed and holds no part of the hash:
+        # the log itself would only have masked its first half
+        logged = [
+            json.loads(e.changes)["password"]
+            for e in entries
+            if "password" in json.loads(e.changes)
+        ]
+        self.assertTrue(logged)
+        for values in logged:
+            self.assertEqual(values, ["********", "********"])
+        self.assertNotIn(self.target.password[-12:], changes)
         self.assertNotIn("api_key", changes)
         self.assertNotIn("et-123", changes)
 

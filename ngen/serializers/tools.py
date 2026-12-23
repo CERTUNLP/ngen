@@ -1,5 +1,3 @@
-import json
-
 from auditlog.models import LogEntry
 from constance import config, settings
 from django.conf import settings as project_settings
@@ -10,7 +8,7 @@ from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
 
 import ngen.models.common.parsing
-from ngen.models import AUDIT_HIDDEN_FIELDS
+from ngen.models import redact_audit_changes
 from ngen.serializers.common.fields import GenericRelationField, ConstanceValueField
 from ngen.serializers.common.mixins import AuditSerializerMixin
 from ngen.utils import get_settings
@@ -20,9 +18,6 @@ class ContentTypeSerializer(serializers.ModelSerializer):
     class Meta:
         model = ContentType
         fields = "__all__"
-
-
-AUDIT_HIDDEN_VALUE = "********"
 
 
 class AuditSerializer(AuditSerializerMixin):
@@ -39,23 +34,10 @@ class AuditSerializer(AuditSerializerMixin):
         # entry; what leaves through the api says the field changed, not to
         # what
         data = super().to_representation(obj)
-        hidden = AUDIT_HIDDEN_FIELDS.get(self.get_content_type_model(obj), [])
-        if hidden and data.get("changes"):
-            # a json string from the TextField of auditlog 2, a dict from the
-            # JSONField of auditlog 3
-            changes = data["changes"]
-            if isinstance(changes, str):
-                try:
-                    changes = json.loads(changes)
-                except ValueError:
-                    return data
-            if isinstance(changes, dict):
-                for field in hidden:
-                    if field in changes:
-                        changes[field] = [AUDIT_HIDDEN_VALUE, AUDIT_HIDDEN_VALUE]
-                if isinstance(data["changes"], str):
-                    changes = json.dumps(changes)
-                data["changes"] = changes
+        if data.get("changes"):
+            data["changes"] = redact_audit_changes(
+                self.get_content_type_model(obj), data["changes"]
+            )
         return data
 
     def get_related(self, obj):

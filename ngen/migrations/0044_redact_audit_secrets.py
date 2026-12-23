@@ -8,7 +8,7 @@ from django.db import migrations
 from django.db.models import Q
 
 # What the api hides of an entry, model by model (ngen.models.AUDIT_HIDDEN_FIELDS)
-# and what it shows instead (ngen.serializers.tools.AUDIT_HIDDEN_VALUE)
+# and what it shows instead (ngen.models.AUDIT_HIDDEN_VALUE)
 HIDDEN_FIELDS = {"user": ["password", "api_key"], "analyzer": ["config"]}
 HIDDEN_VALUE = "********"
 
