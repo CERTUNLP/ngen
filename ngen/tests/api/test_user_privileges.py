@@ -262,6 +262,36 @@ class TestUserAdministration(APITestCase):
         self.assertEqual(web.post(f"{page}password/", new).status_code, 302)
         self.assertEqual(web.post(f"{page}delete/", {"post": "yes"}).status_code, 302)
 
+    def test_the_admin_site_closes_the_sessions_too(self):
+        # A password set or an account closed on the admin site ends the
+        # sessions of the user, the same as through the api
+        web = APIClient()
+        web.force_login(self.superuser)
+        page = f"/api/admin/ngen/user/{self.target.pk}/"
+        refresh = RefreshToken.for_user(self.target)
+        new = {"password1": "Another1!x", "password2": "Another1!x"}
+        self.assertEqual(web.post(f"{page}password/", new).status_code, 302)
+        self.assertTrue(is_revoked(refresh))
+
+        refresh = RefreshToken.for_user(self.target)
+        data = {
+            "username": "target",
+            "email": "target@ngen.test",
+            "first_name": "Edited",
+            "date_joined_0": "2026-01-01",
+            "date_joined_1": "00:00:00",
+            "is_active": "on",
+        }
+        self.assertEqual(web.post(f"{page}change/", data).status_code, 302)
+        self.target.refresh_from_db()
+        self.assertEqual(self.target.first_name, "Edited")
+        self.assertFalse(is_revoked(refresh))
+        del data["is_active"]
+        self.assertEqual(web.post(f"{page}change/", data).status_code, 302)
+        self.target.refresh_from_db()
+        self.assertFalse(self.target.is_active)
+        self.assertTrue(is_revoked(refresh))
+
     def test_a_grant_is_logged(self):
         group = Group.objects.create(name="Granted")
         self.admin.groups.add(group)

@@ -1,17 +1,31 @@
 from django import forms
 from django.contrib import admin
 from django.contrib.auth.admin import GroupAdmin, UserAdmin
+from django.contrib.auth.forms import AdminPasswordChangeForm
 from django.contrib.auth.models import Group
 from taggit.models import (
     Tag as TagOriginal,
 )  #  Import the original Tag model from taggit
 
 from ngen.models import *
-from ngen.serializers.auth import UserSerializer, holds_all
+from ngen.serializers.auth import UserSerializer, holds_all, revoke_tokens
 
 
 class NetworkAdmin(admin.ModelAdmin):
     readonly_fields = ["parent"]
+
+
+class SessionClosingPasswordChangeForm(AdminPasswordChangeForm):
+    """
+    A password set on the admin site ends the sessions opened with the old
+    one, as the api does.
+    """
+
+    def save(self, commit=True):
+        user = super().save(commit=commit)
+        if commit:
+            revoke_tokens(user)
+        return user
 
 
 class NgenUserAdmin(UserAdmin):
@@ -24,6 +38,13 @@ class NgenUserAdmin(UserAdmin):
     """
 
     PRIVILEGES = ("is_superuser", "is_staff", "groups", "user_permissions")
+    change_password_form = SessionClosingPasswordChangeForm
+
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        # a closed account does not keep its sessions, as with the api
+        if change and not obj.is_active:
+            revoke_tokens(obj)
 
     @staticmethod
     def beyond_reach(request, obj):
