@@ -11,6 +11,16 @@
         "custompermissionsupport"
       ],
       [
+        "discard_emailmessage",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "cancel_emailmessage",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
         "can_do_whois",
         "ngen",
         "custompermissionsupport"
@@ -1326,6 +1336,16 @@
     "permissions": [
       [
         "send_emailmessage",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "discard_emailmessage",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "cancel_emailmessage",
         "ngen",
         "custompermissionsupport"
       ],

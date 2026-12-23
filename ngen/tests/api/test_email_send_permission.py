@@ -1,28 +1,73 @@
 """
-Queueing a message is not sending it: putting mail on the wire, resending and
-retrying ask for send_emailmessage, taking it off the queue for
-change_emailmessage.
+The email queue asks for one permission per thing done to a message: putting
+mail on the wire, resending and retrying ask for send_emailmessage, discarding
+a pending message for discard_emailmessage and cancelling one on its way for
+cancel_emailmessage. Queueing (add) or editing (change) a message opens none
+of them.
 """
 
 import json
 import os
+from importlib import import_module
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.apps import apps
-from django.contrib.auth.models import Permission
+from django.contrib.auth.models import Group, Permission
+from django.core.management import call_command
+from django.test import RequestFactory, TestCase
 from rest_framework.test import APIClient, APITestCase
 
 from ngen.models import EmailMessage, User
+from ngen.permissions import ActionPermission
 
 FIXTURES = ["tests/priority.json", "tests/user.json"]
 
+# Every permission there is on an email message: the ones of the model and
+# the ones of the queue
+MODEL_PERMISSIONS = {
+    "view_emailmessage",
+    "add_emailmessage",
+    "change_emailmessage",
+    "delete_emailmessage",
+}
+QUEUE_PERMISSIONS = {"send_emailmessage", "discard_emailmessage", "cancel_emailmessage"}
+EVERY_PERMISSION = MODEL_PERMISSIONS | QUEUE_PERMISSIONS
 
-def user_with(username, *codenames):
+NEW_MESSAGE = {
+    "recipients": [{"name": "to", "email": "to@ngen.test"}],
+    "subject": "Hi",
+    "body": "There",
+}
+
+# action: (status of the message it acts on, url, what it asks for, answer)
+ACTIONS = {
+    "send": ("pending", "{pk}/send/", {"send_emailmessage"}, 200),
+    "send_all_pending": ("pending", "send_all_pending/", {"send_emailmessage"}, 200),
+    "resend": ("sent", "{pk}/resend/", {"send_emailmessage"}, 201),
+    "retry": ("failed", "{pk}/retry/", {"send_emailmessage"}, 201),
+    "send_email": (
+        "sent",
+        "send_email/",
+        {"add_emailmessage", "send_emailmessage"},
+        200,
+    ),
+    "discard": ("pending", "{pk}/discard/", {"discard_emailmessage"}, 200),
+    "cancel": ("sending", "{pk}/cancel/", {"cancel_emailmessage"}, 200),
+}
+
+# The shipped groups that work the queue; every other one only reads it, if
+# anything
+QUEUE_GROUPS = {"Administrator", "Analist"}
+
+
+def user_with(username, *codenames, groups=()):
     user = User.objects.create_user(
         username=username, email=f"{username}@ngen.test", password="Secret1!x"
     )
     for codename in codenames:
         user.user_permissions.add(Permission.objects.get(codename=codename))
+    user.groups.add(*groups)
     return user
 
 
@@ -46,146 +91,97 @@ def make_email(**kwargs):
     return EmailMessage.objects.create(**defaults)
 
 
+def call_action(client, action):
+    """
+    Posts the action on a message of its own, in the status the action works
+    on, with nothing leaving for real. Returns the status code and whether
+    anything was handed over to be sent.
+    """
+    status, url, _, _ = ACTIONS[action]
+    message = make_email(status=status)
+    with patch("ngen.views.email_message.async_send_email.delay") as delay, patch(
+        "ngen.views.email_message.EmailHandler.send_email"
+    ) as compose:
+        compose.return_value = message
+        response = client.post(
+            "/api/emailmessage/" + url.format(pk=message.pk),
+            NEW_MESSAGE if action == "send_email" else {},
+            format="json",
+        )
+    return response.status_code, delay.called or compose.called
+
+
 class TestEmailActionsPermissions(APITestCase):
     fixtures = FIXTURES
 
-    def test_queueing_mail_is_not_sending_it(self):
-        user = user_with("queuer", "view_emailmessage", "add_emailmessage")
-        client = client_for(user)
-        pending = make_email()
+    def test_each_action_opens_with_its_own_permission_and_nothing_else(self):
+        for action, (_, _, required, answer) in ACTIONS.items():
+            with self.subTest(action=action, holding="its own"):
+                user = user_with(f"{action}_own", *required)
+                self.assertEqual(call_action(client_for(user), action)[0], answer)
+
+    def test_each_action_is_refused_without_its_own_permission(self):
+        # holding every other permission there is on a message does not help
+        for action, (_, _, required, _) in ACTIONS.items():
+            for missing in required:
+                with self.subTest(action=action, missing=missing):
+                    user = user_with(
+                        f"{action}_no_{missing}", *(EVERY_PERMISSION - {missing})
+                    )
+                    before = EmailMessage.objects.count()
+                    code, handed_over = call_action(client_for(user), action)
+                    self.assertEqual(code, 403)
+                    self.assertFalse(handed_over)
+                    # only the message the action was tried on, untouched
+                    self.assertEqual(EmailMessage.objects.count(), before + 1)
+                    message = EmailMessage.objects.latest("id")
+                    self.assertEqual(message.status, ACTIONS[action][0])
+
+    def test_a_user_without_permissions_is_refused_every_action(self):
+        client = client_for(user_with("nobody"))
+        for action in ACTIONS:
+            with self.subTest(action=action):
+                self.assertEqual(call_action(client, action), (403, False))
+
+    def test_queueing_or_editing_mail_opens_no_action(self):
+        client = client_for(user_with("writer", *MODEL_PERMISSIONS))
+        for action in ACTIONS:
+            with self.subTest(action=action):
+                self.assertEqual(call_action(client, action), (403, False))
+
+    def test_sending_all_pending_dispatches_every_pending_message(self):
+        client = client_for(user_with("sender", "send_emailmessage"))
+        pending = [make_email(message_id=f"<p{i}@ngen.test>") for i in range(3)]
         sent = make_email(status="sent", message_id="<s@ngen.test>")
-        failed = make_email(status="failed", message_id="<f@ngen.test>")
         with patch("ngen.views.email_message.async_send_email.delay") as delay:
-            for url in (
-                f"/api/emailmessage/{pending.pk}/send/",
-                "/api/emailmessage/send_all_pending/",
-                f"/api/emailmessage/{sent.pk}/resend/",
-                f"/api/emailmessage/{failed.pk}/retry/",
-                "/api/emailmessage/send_email/",
-            ):
-                self.assertEqual(
-                    client.post(url, {}, format="json").status_code, 403, url
-                )
-            delay.assert_not_called()
-        pending.refresh_from_db()
-        self.assertEqual(pending.status, "pending")
-        self.assertEqual(EmailMessage.objects.count(), 3)
-
-    def test_the_send_permission_opens_the_sending_actions(self):
-        user = user_with("sender", "view_emailmessage", "send_emailmessage")
-        client = client_for(user)
-        pending = make_email()
-        failed = make_email(status="failed", message_id="<f@ngen.test>")
-        with patch("ngen.views.email_message.async_send_email.delay") as delay:
-            self.assertEqual(
-                client.post(f"/api/emailmessage/{pending.pk}/send/").status_code, 200
-            )
-            self.assertEqual(
-                client.post(f"/api/emailmessage/{failed.pk}/retry/").status_code, 201
-            )
-            self.assertEqual(
-                client.post("/api/emailmessage/send_all_pending/").status_code, 200
-            )
-        self.assertEqual(delay.call_count, 2)
-
-    def test_resending_needs_the_send_permission_only(self):
-        user = user_with("sender", "view_emailmessage", "send_emailmessage")
-        client = client_for(user)
-        sent = make_email(status="sent")
-        with patch("ngen.views.email_message.async_send_email.delay") as delay:
-            response = client.post(f"/api/emailmessage/{sent.pk}/resend/")
-        self.assertEqual(response.status_code, 201, response.data)
-        delay.assert_called_once()
-
-    def test_composing_a_new_message_needs_add_and_send(self):
-        # it queues a message of its own and puts it on the wire
-        message = {
-            "recipients": [{"name": "to", "email": "to@ngen.test"}],
-            "subject": "Hi",
-            "body": "There",
-        }
-        for codenames in (("send_emailmessage",), ("add_emailmessage",)):
-            client = client_for(user_with("_".join(codenames), *codenames))
-            with patch("ngen.views.email_message.EmailHandler.send_email") as send:
-                response = client.post(
-                    "/api/emailmessage/send_email/", message, format="json"
-                )
-            self.assertEqual(response.status_code, 403, codenames)
-            send.assert_not_called()
-        both = user_with("composer", "add_emailmessage", "send_emailmessage")
-        with patch("ngen.views.email_message.EmailHandler.send_email") as send:
-            send.return_value = make_email(status="sent")
-            response = client_for(both).post(
-                "/api/emailmessage/send_email/", message, format="json"
-            )
-        self.assertEqual(response.status_code, 200, response.data)
-        send.assert_called_once()
-
-    def test_the_shipped_groups_that_queue_mail_also_send_it(self):
-        path = os.path.join(apps.get_app_config("ngen").path, "fixtures", "group.json")
-        with open(path) as fixture:
-            groups = {
-                g["fields"]["name"]: g["fields"]["permissions"]
-                for g in json.load(fixture)
-            }
-        for name, permissions in groups.items():
-            codenames = {p[0] for p in permissions}
-            self.assertEqual(
-                "send_emailmessage" in codenames, "add_emailmessage" in codenames, name
-            )
-
-    def test_the_migration_grants_sending_to_the_groups_that_queue(self):
-        from importlib import import_module
-
-        from django.apps import apps
-        from django.contrib.auth.models import Group
-
-        queuer = Group.objects.create(name="queuer")
-        queuer.permissions.add(Permission.objects.get(codename="add_emailmessage"))
-        reader = Group.objects.create(name="reader")
-        reader.permissions.add(Permission.objects.get(codename="view_emailmessage"))
-        # the same for a user with the permission of their own
-        own_queuer = user_with("own_queuer", "add_emailmessage")
-        own_reader = user_with("own_reader", "view_emailmessage")
-
-        migration = import_module("ngen.migrations.0042_send_emailmessage_permission")
-        migration.grant_send_to_queuers(apps, None)
-
-        self.assertTrue(
-            queuer.permissions.filter(codename="send_emailmessage").exists()
+            response = client.post("/api/emailmessage/send_all_pending/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 3)
+        self.assertCountEqual(
+            [call.args[0] for call in delay.call_args_list], [m.pk for m in pending]
         )
-        self.assertFalse(
-            reader.permissions.filter(codename="send_emailmessage").exists()
-        )
-        self.assertTrue(
-            own_queuer.user_permissions.filter(codename="send_emailmessage").exists()
-        )
-        self.assertFalse(
-            own_reader.user_permissions.filter(codename="send_emailmessage").exists()
-        )
+        for message in pending:
+            message.refresh_from_db()
+            self.assertEqual(message.status, "sending")
+        sent.refresh_from_db()
+        self.assertEqual(sent.status, "sent")
 
-    def test_taking_mail_off_the_queue_is_editing_it(self):
+    def test_discarding_and_cancelling_take_the_message_off_the_queue(self):
         pending = make_email()
         sending = make_email(status="sending", message_id="<s@ngen.test>")
-        viewer = client_for(
-            user_with("viewer", "view_emailmessage", "add_emailmessage")
+        client = client_for(
+            user_with("remover", "discard_emailmessage", "cancel_emailmessage")
         )
         self.assertEqual(
-            viewer.post(f"/api/emailmessage/{pending.pk}/discard/").status_code, 403
+            client.post(f"/api/emailmessage/{pending.pk}/discard/").status_code, 200
         )
         self.assertEqual(
-            viewer.post(f"/api/emailmessage/{sending.pk}/cancel/").status_code, 403
+            client.post(f"/api/emailmessage/{sending.pk}/cancel/").status_code, 200
         )
-
-        editor = client_for(
-            user_with("editor", "view_emailmessage", "change_emailmessage")
-        )
-        self.assertEqual(
-            editor.post(f"/api/emailmessage/{pending.pk}/discard/").status_code, 200
-        )
-        self.assertEqual(
-            editor.post(f"/api/emailmessage/{sending.pk}/cancel/").status_code, 200
-        )
+        pending.refresh_from_db()
+        sending.refresh_from_db()
+        self.assertEqual(pending.status, "cancelled")
+        self.assertEqual(sending.status, "cancelled")
 
     def test_reading_the_queue_still_needs_the_view_permission_only(self):
         message = make_email()
@@ -200,6 +196,169 @@ class TestEmailActionsPermissions(APITestCase):
             self.assertEqual(viewer.get(url).status_code, 200, url)
         nobody = client_for(user_with("nobody"))
         self.assertEqual(nobody.get("/api/emailmessage/stats/").status_code, 403)
-        self.assertEqual(
-            nobody.post(f"/api/emailmessage/{message.pk}/send/").status_code, 403
+        # the permissions of the queue do not open the reads either
+        worker = client_for(user_with("worker", *QUEUE_PERMISSIONS))
+        self.assertEqual(worker.get("/api/emailmessage/").status_code, 403)
+
+
+class TestShippedGroupsOnTheQueue(APITestCase):
+    """
+    What each group of ngen/fixtures/group.json may do to the queue: the ones
+    that could send, discard and cancel before the permissions were split
+    (they hold add_emailmessage) still can, the others still cannot.
+    """
+
+    fixtures = FIXTURES
+
+    @classmethod
+    def setUpTestData(cls):
+        call_command("loaddata", "group", verbosity=0)
+
+    def test_the_fixture_has_the_groups_this_test_knows(self):
+        names = set(Group.objects.values_list("name", flat=True))
+        self.assertTrue(QUEUE_GROUPS <= names, names)
+        self.assertTrue(names - QUEUE_GROUPS)
+
+    def test_every_action_for_every_group(self):
+        for group in Group.objects.all():
+            client = client_for(user_with(f"member_{group.pk}", groups=[group]))
+            allowed = group.name in QUEUE_GROUPS
+            for action, (_, _, _, answer) in ACTIONS.items():
+                with self.subTest(group=group.name, action=action):
+                    code, handed_over = call_action(client, action)
+                    self.assertEqual(code, answer if allowed else 403)
+                    if not allowed:
+                        self.assertFalse(handed_over)
+
+    def test_the_groups_that_queue_mail_hold_every_queue_permission(self):
+        # read from the file, as syncgroups does on a running installation
+        path = os.path.join(apps.get_app_config("ngen").path, "fixtures", "group.json")
+        with open(path, encoding="utf-8") as fixture:
+            groups = {
+                g["fields"]["name"]: {p[0] for p in g["fields"]["permissions"]}
+                for g in json.load(fixture)
+            }
+        for name, codenames in groups.items():
+            for permission in QUEUE_PERMISSIONS:
+                with self.subTest(group=name, permission=permission):
+                    self.assertEqual(
+                        permission in codenames, "add_emailmessage" in codenames
+                    )
+            self.assertEqual("add_emailmessage" in codenames, name in QUEUE_GROUPS)
+
+
+class TestQueuePermissionsMigrations(TestCase):
+    """
+    Until the split, add_emailmessage was what let a group or a user send,
+    discard and cancel: 0042 and 0045 grant the new permissions to whoever
+    holds it, in the shipped groups and in the ones made by hand.
+    """
+
+    fixtures = FIXTURES
+
+    @staticmethod
+    def migrate():
+        send = import_module("ngen.migrations.0042_send_emailmessage_permission")
+        send.grant_send_to_queuers(apps, None)
+        rest = import_module("ngen.migrations.0045_email_discard_cancel_permissions")
+        rest.grant_to_queuers(apps, None)
+
+    @staticmethod
+    def group_with(name, *codenames):
+        group = Group.objects.create(name=name)
+        for codename in codenames:
+            group.permissions.add(Permission.objects.get(codename=codename))
+        return group
+
+    @staticmethod
+    def queue_permissions(holder):
+        if isinstance(holder, Group):
+            permissions = holder.permissions
+        else:
+            permissions = holder.user_permissions
+        return set(
+            permissions.filter(codename__in=QUEUE_PERMISSIONS).values_list(
+                "codename", flat=True
+            )
         )
+
+    def test_whoever_queues_is_granted_every_queue_permission(self):
+        group = self.group_with("queuer", "view_emailmessage", "add_emailmessage")
+        user = user_with("own_queuer", "add_emailmessage")
+        self.migrate()
+        self.assertEqual(self.queue_permissions(group), QUEUE_PERMISSIONS)
+        self.assertEqual(self.queue_permissions(user), QUEUE_PERMISSIONS)
+
+    def test_whoever_does_not_queue_is_granted_nothing(self):
+        # editing or deleting a message never opened the POST actions
+        group = self.group_with(
+            "editor", "view_emailmessage", "change_emailmessage", "delete_emailmessage"
+        )
+        user = user_with("own_editor", "view_emailmessage", "change_emailmessage")
+        self.migrate()
+        self.assertEqual(self.queue_permissions(group), set())
+        self.assertEqual(self.queue_permissions(user), set())
+
+    def test_a_member_of_a_granted_group_is_not_granted_directly(self):
+        group = self.group_with("queuer", "add_emailmessage")
+        member = user_with("member", groups=[group])
+        self.migrate()
+        self.assertEqual(self.queue_permissions(member), set())
+        self.assertTrue(
+            User.objects.get(pk=member.pk).has_perms(
+                [f"ngen.{codename}" for codename in QUEUE_PERMISSIONS]
+            )
+        )
+
+    def test_the_groups_of_an_installation_from_before_the_split(self):
+        # the shipped groups as a running installation has them: without the
+        # new permissions, which only the fixture of this release carries
+        call_command("loaddata", "group", verbosity=0)
+        for group in Group.objects.all():
+            group.permissions.remove(
+                *Permission.objects.filter(codename__in=QUEUE_PERMISSIONS)
+            )
+        self.migrate()
+        for group in Group.objects.all():
+            with self.subTest(group=group.name):
+                self.assertEqual(
+                    self.queue_permissions(group),
+                    QUEUE_PERMISSIONS if group.name in QUEUE_GROUPS else set(),
+                )
+
+    def test_migrating_twice_grants_nothing_twice(self):
+        group = self.group_with("queuer", "add_emailmessage")
+        user = user_with("own_queuer", "add_emailmessage")
+        self.migrate()
+        self.migrate()
+        self.assertEqual(group.permissions.count(), 1 + len(QUEUE_PERMISSIONS))
+        self.assertEqual(user.user_permissions.count(), 1 + len(QUEUE_PERMISSIONS))
+        for codename in QUEUE_PERMISSIONS:
+            self.assertEqual(Permission.objects.filter(codename=codename).count(), 1)
+
+
+class TestActionPermissionWithSeveralPermissions(TestCase):
+    fixtures = FIXTURES
+
+    def has_permission(self, user, required):
+        request = RequestFactory().post("/")
+        request.user = User.objects.get(pk=user.pk)
+        view = SimpleNamespace(action="act", action_permissions={"act": required})
+        return ActionPermission().has_permission(request, view)
+
+    def test_a_list_asks_for_every_permission_in_it(self):
+        both = ["ngen.add_emailmessage", "ngen.send_emailmessage"]
+        one = user_with("one", "add_emailmessage")
+        self.assertFalse(self.has_permission(one, both))
+        self.assertFalse(self.has_permission(one, tuple(both)))
+        self.assertTrue(self.has_permission(one, both[:1]))
+        self.assertTrue(self.has_permission(one, both[0]))
+        every = user_with("every", "add_emailmessage", "send_emailmessage")
+        self.assertTrue(self.has_permission(every, both))
+        self.assertTrue(self.has_permission(every, tuple(both)))
+
+    def test_an_empty_entry_is_refused(self):
+        user = user_with("every", *EVERY_PERMISSION)
+        for required in ([], (), "", None):
+            with self.subTest(required=required):
+                self.assertFalse(self.has_permission(user, required))
