@@ -5,6 +5,7 @@ as a template, not opened as a path and not fetched from any host.
 
 import datetime
 import io
+import json
 import os
 import shutil
 import tempfile
@@ -96,6 +97,40 @@ class TestReportPlaceholders(TestCase):
             "{{ event.reporter.password }} {{ 7|add:7 }}"
         )
         self.assertEqual(render_report_content(text, self.event), text)
+
+    def test_an_expression_that_is_not_filled_is_logged(self):
+        text = (
+            "{{ event.address }} {{ event.reporter }} {{ event.taxonomy.name }} "
+            "{{ event.date|date:'Y' }} {% if event.domain %}x{% endif %}"
+        )
+        with self.assertLogs("ngen.templatetags.ngen_tags", "WARNING") as logs:
+            render_report_content(text, self.event)
+        logged = "\n".join(logs.output)
+        for left in (
+            "{{ event.reporter }}",
+            "{{ event.taxonomy.name }}",
+            "{{ event.date|date:'Y' }}",
+            "{% if event.domain %}",
+            "{% endif %}",
+        ):
+            self.assertIn(left, logged)
+        self.assertNotIn("{{ event.address }}", logged)
+        self.assertEqual(len(logs.output), 5)
+        # an expression inside something that is not one is still filled
+        with self.assertNoLogs("ngen.templatetags.ngen_tags", "WARNING"):
+            self.assertEqual(
+                render_report_content("{{ x {{ event.address }}", self.event),
+                "{{ x 10.0.0.1",
+            )
+        # and a text full of braces that never close is read at once
+        started = time.monotonic()
+        with self.assertNoLogs("ngen.templatetags.ngen_tags", "WARNING"):
+            render_report_content("{{ " * 20000, self.event)
+        self.assertLess(time.monotonic() - started, 3)
+        # a value that looks like a template is a value, not an expression
+        self.event.domain = "{{ event.reporter }}"
+        with self.assertNoLogs("ngen.templatetags.ngen_tags", "WARNING"):
+            render_report_content("{{ event.domain }}", self.event)
 
     def test_the_values_are_escaped_and_the_markup_cleaned(self):
         self.event.address = "<b>x</b>"

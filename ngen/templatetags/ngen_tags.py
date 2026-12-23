@@ -37,6 +37,10 @@ EVENT_PLACEHOLDERS = {
 }
 
 PLACEHOLDER = re.compile(r"{{\s*event\.([A-Za-z_][A-Za-z0-9_]*)\s*}}")
+# What else is written as a template: a filter, a tag, a field of a field.
+# One with a brace inside is not seen, so that a text full of unclosed ones
+# is read in one pass
+TEMPLATE_SYNTAX = re.compile(r"{{[^{}]*}}|{%[^{}]*%}")
 
 
 @register.filter(is_safe=True)
@@ -55,9 +59,6 @@ def render_report_content(html, event):
     def fill(match):
         getter = EVENT_PLACEHOLDERS.get(match.group(1))
         if getter is None:
-            # Left as written: a report that used another expression shows it
-            # to its recipients, so it is worth a line in the log
-            logger.warning("Report placeholder not filled: %s", match.group(0))
             return match.group(0)
         value = getter(event)
         if value is None:
@@ -68,7 +69,16 @@ def render_report_content(html, event):
             value = localize(value)
         return escape(str(value))
 
-    filled = PLACEHOLDER.sub(fill, str(html or ""))
+    text = str(html or "")
+    # Left as written: a report that used another expression (an unknown
+    # field, a filter, a tag) shows it to its recipients, so each one is
+    # worth a line in the log. Looked for in the text as stored, not in the
+    # values filled in
+    for left in TEMPLATE_SYNTAX.findall(text):
+        match = PLACEHOLDER.fullmatch(left)
+        if match is None or match.group(1) not in EVENT_PLACEHOLDERS:
+            logger.warning("Report expression not filled: %r", left[:200])
+    filled = PLACEHOLDER.sub(fill, text)
     return mark_safe(bleach.clean(filled, **get_bleach_default_options()))
 
 
