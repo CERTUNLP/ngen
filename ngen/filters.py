@@ -499,6 +499,67 @@ class NetworkFilter(BaseFilter, NgenAddressModelFilter):
         }
 
 
+class NetworkAdminNetworkFilter(NetworkFilter):
+    """
+    NetworkFilter for a network admin: the tree of networks is shared, so
+    the parent and the children they filter by are their own networks only.
+    The id of the network of another contact matches nothing, as an id that
+    does not exist, and so does not confirm where it hangs in the tree: a
+    network of theirs under the network of another contact is a top-level
+    one to them, as their serializer tells it.
+    """
+
+    parent = django_filters.NumberFilter(method="filter_by_own_parent")
+    parent__isnull = django_filters.BooleanFilter(
+        method="filter_by_own_parent_isnull"
+    )
+    children = django_filters.NumberFilter(method="filter_by_own_child")
+    children__isnull = django_filters.BooleanFilter(
+        method="filter_by_own_children_isnull"
+    )
+
+    def own_networks(self):
+        return Network.objects.of_user(self.request.user)
+
+    def filter_by_own_parent(self, queryset, name, value):
+        """
+        Filter by a parent that is a network of the user.
+        """
+        return queryset.filter(parent__in=self.own_networks().filter(pk=value))
+
+    def filter_by_own_parent_isnull(self, queryset, name, value):
+        """
+        Filter by hanging from a network of the user, or from none of them.
+        """
+        if value:
+            return queryset.exclude(parent__in=self.own_networks())
+        return queryset.filter(parent__in=self.own_networks())
+
+    def filter_by_own_child(self, queryset, name, value):
+        """
+        Filter by a child that is a network of the user.
+        """
+        return queryset.filter(children__in=self.own_networks().filter(pk=value))
+
+    def filter_by_own_children_isnull(self, queryset, name, value):
+        """
+        Filter by having children among the networks of the user, or none.
+        """
+        with_own_children = Network.objects.filter(
+            children__in=self.own_networks()
+        ).values("pk")
+        if value:
+            return queryset.exclude(pk__in=with_own_children)
+        return queryset.filter(pk__in=with_own_children)
+
+    class Meta(NetworkFilter.Meta):
+        fields = {
+            k: v
+            for k, v in NetworkFilter.Meta.fields.items()
+            if k not in ("parent", "children")
+        }
+
+
 class ContactFilter(BaseFilter):
     """
     Contact model filter.

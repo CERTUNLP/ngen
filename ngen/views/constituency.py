@@ -16,6 +16,7 @@ from ngen.filters import (
     NetworkEntityFilter,
     NetworkAdminContactFilter,
     NetworkAdminNetworkEntityFilter,
+    NetworkAdminNetworkFilter,
     NgenSearchFilter,
 )
 from ngen.models.constituency import ContactCheck
@@ -68,6 +69,12 @@ class NetworkViewSet(viewsets.ModelViewSet):
 
 class NetworkAdminNetworkViewSet(NetworkViewSet):
     serializer_class = serializers.NetworkAdminNetworkSerializer
+    filterset_class = NetworkAdminNetworkFilter
+    # Not by how many children a network has: networks of other contacts
+    # count among them
+    ordering_fields = [
+        f for f in NetworkViewSet.ordering_fields if f != "children_count"
+    ]
     permission_classes = [CustomMethodApiViewPermission]
     required_permissions = {
         "GET": ["ngen.view_network_network_admin"],
