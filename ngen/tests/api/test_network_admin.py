@@ -1,18 +1,26 @@
 import shutil
 import tempfile
+from importlib import import_module
 from io import StringIO
+from types import SimpleNamespace
 
+from django.apps import apps
+from django.conf import settings
 from django.contrib.auth.models import Group, Permission
 from django.contrib.contenttypes.models import ContentType
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
-from django.test import override_settings
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient, APITestCase
 
 from ngen.models import (
+    Artifact,
+    ArtifactRelation,
     Case,
     Contact,
     Evidence,
@@ -49,6 +57,25 @@ NETWORK_ADMIN_PERMISSIONS = {
 }
 
 NETWORK_ADMIN = "/api/networkadmin/"
+
+# The catalogs keep the link of the analysts: the interface only matches it
+# against the minified lists the group may read. The group can follow all of
+# them but the one of the taxonomy, whose endpoint does not take the minified
+# permission
+CATALOGS = ("feed", "tlp", "priority", "state", "taxonomy")
+
+
+def api_links(data):
+    """
+    Every link to the api found in a response, however deep.
+    """
+    if isinstance(data, dict):
+        data = list(data.values())
+    if isinstance(data, (list, tuple)):
+        return [link for item in data for link in api_links(item)]
+    if isinstance(data, str) and "/api/" in data:
+        return [data]
+    return []
 
 
 class NetworkAdminTestCase(APITestCase):
@@ -479,7 +506,237 @@ class NetworkAdminTestCase(APITestCase):
         )
         self.assertEqual(response.data["evidence_events"], [])
 
+    def test_the_case_level_evidence_of_a_shared_case_is_theirs_to_read(self):
+        # The evidence of a case belongs to the case, not to a network: who
+        # sees the case through an event of theirs sees it, even though the
+        # case also holds events of other networks
+        evidence = Evidence.objects.create(
+            file=SimpleUploadedFile("shared.txt", b"shared case evidence"),
+            content_type=ContentType.objects.get_for_model(Case),
+            object_id=self.mixed_case.id,
+        )
+        link = f"http://testserver{NETWORK_ADMIN}evidence/{evidence.id}/"
+        case = self.client.get(self.url(f"case/{self.mixed_case.id}/")).data
+        self.assertEqual(case["evidence"], [link])
+        detail = self.client.get(self.url(f"evidence/{evidence.id}/"))
+        self.assertEqual(detail.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            detail.data["related"],
+            f"http://testserver{NETWORK_ADMIN}case/{self.mixed_case.id}/",
+        )
+        listed = self.client.get(self.url("evidence/")).data["results"]
+        self.assertIn(link, [e["url"] for e in listed])
+        # the evidence of a case with no event of theirs stays out of reach
+        foreign = Evidence.objects.create(
+            file=SimpleUploadedFile("foreign.txt", b"foreign case evidence"),
+            content_type=ContentType.objects.get_for_model(Case),
+            object_id=self.other_case.id,
+        )
+        self.assertEqual(
+            self.client.get(self.url(f"evidence/{foreign.id}/")).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+    def test_no_link_leads_to_an_endpoint_of_the_analysts(self):
+        Evidence.objects.create(
+            file=SimpleUploadedFile("case.txt", b"case evidence"),
+            content_type=ContentType.objects.get_for_model(Case),
+            object_id=self.mixed_case.id,
+        )
+        self.client.post(
+            self.url(f"event/marksolved/{self.own_events[0].uuid}/"), {}, format="json"
+        )
+        artifact = Artifact.objects.create(type="ip", value="10.10.1.1")
+        for related in (self.own_events[0], self.mixed_case):
+            ArtifactRelation.objects.create(artifact=artifact, related=related)
+        left_out = {
+            f"event/{self.own_events[0].id}/": ["history", "artifacts", "solved_marks"],
+            f"case/{self.mixed_case.id}/": ["history", "artifacts"],
+            f"network/{self.network.id}/": ["history"],
+            f"networkentity/{self.entity.id}/": ["history"],
+            f"contact/{self.contact.id}/": ["history", "last_check"],
+            f"evidence/{self.own_evidence.id}/": [],
+        }
+        # besides theirs and the catalogs, the file of an evidence
+        allowed = tuple(
+            f"http://testserver{prefix}"
+            for prefix in [NETWORK_ADMIN, settings.MEDIA_URL]
+            + [reverse(f"{c}-list") for c in CATALOGS]
+        )
+        for path, fields in left_out.items():
+            with self.subTest(path=path):
+                response = self.client.get(self.url(path))
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                for field in fields:
+                    self.assertNotIn(field, response.data)
+                for link in api_links(response.data):
+                    self.assertTrue(link.startswith(allowed), link)
+        for path in ["event/", "case/", "network/", "networkentity/", "contact/"]:
+            with self.subTest(path=path):
+                response = self.client.get(self.url(path))
+                self.assertGreater(response.data["count"], 0)
+                for link in api_links(response.data["results"]):
+                    self.assertTrue(link.startswith(allowed), link)
+
+    def test_network_filters_do_not_confirm_the_networks_of_others(self):
+        # The tree is shared: a network of theirs under the network of
+        # another contact, with a child of their own and one of another
+        Network.objects.filter(pk=self.network.pk).update(parent=self.other_network)
+        own_child = Network.objects.create(
+            cidr="10.10.100.0/24", network_entity=self.entity
+        )
+        own_child.contacts.add(self.contact)
+        foreign_child = Network.objects.create(
+            cidr="10.10.200.0/24", network_entity=self.other_entity
+        )
+        foreign_child.contacts.add(self.other_contact)
+        Network.objects.filter(pk__in=[own_child.pk, foreign_child.pk]).update(
+            parent=self.network
+        )
+        admin = self.client_for("ngen", "ngen")
+
+        def found(client, base, **params):
+            response = client.get(base, params)
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            return {
+                int(r["url"].rstrip("/").split("/")[-1])
+                for r in response.data["results"]
+            }
+
+        def own(**params):
+            return found(self.client, self.url("network/"), **params)
+
+        self.assertEqual(own(), {self.network.id, own_child.id})
+        # their own tree can be walked
+        self.assertEqual(own(parent=self.network.id), {own_child.id})
+        self.assertEqual(own(children=own_child.id), {self.network.id})
+        # a network of another contact answers as one that does not exist,
+        # whether it is the parent or a child of one of theirs
+        self.assertEqual(own(parent=self.other_network.id), set())
+        self.assertEqual(own(parent=987654), set())
+        self.assertEqual(own(children=foreign_child.id), set())
+        self.assertEqual(own(children=987654), set())
+        # which the analyst filter does tell
+        self.assertIn(
+            self.network.id,
+            found(admin, "/api/network/", parent=self.other_network.id),
+        )
+        self.assertEqual(
+            found(admin, "/api/network/", children=foreign_child.id),
+            {self.network.id},
+        )
+        # a network under the network of another contact is a top-level one
+        # to them, as its detail tells it
+        self.assertEqual(own(parent__isnull="true"), {self.network.id})
+        self.assertEqual(own(parent__isnull="false"), {own_child.id})
+        self.assertNotIn(
+            self.network.id, found(admin, "/api/network/", parent__isnull="true")
+        )
+        # having children means having children of their own
+        self.assertEqual(own(children__isnull="false"), {self.network.id})
+        self.assertEqual(own(children__isnull="true"), {own_child.id})
+        Network.objects.filter(pk=own_child.pk).update(parent=None)
+        self.assertEqual(own(children__isnull="false"), set())
+        self.assertEqual(own(children__isnull="true"), {self.network.id, own_child.id})
+        self.assertEqual(own(parent__isnull="true"), {self.network.id, own_child.id})
+        # nor are they ordered by a count that includes the children of others
+        self.assertEqual(
+            [
+                r["url"]
+                for r in self.client.get(
+                    self.url("network/"), {"ordering": "-children_count"}
+                ).data["results"]
+            ],
+            [r["url"] for r in self.client.get(self.url("network/")).data["results"]],
+        )
+
     # Not writing, not reading the rest
+
+    def test_cannot_add_or_edit_evidence(self):
+        # Neither through the evidence endpoint nor with the files of an
+        # event or a case. Edited (PUT, PATCH) evidence is by nobody
+        def upload(name):
+            return SimpleUploadedFile(name, b"not theirs to add")
+
+        before = Evidence.objects.count()
+        event = self.own_events[0]
+        response = self.client.post(
+            self.url("evidence/"), {"file": upload("post.txt")}, format="multipart"
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        refused = (status.HTTP_403_FORBIDDEN, status.HTTP_405_METHOD_NOT_ALLOWED)
+        for method in ("put", "patch"):
+            with self.subTest(method=method):
+                response = getattr(self.client, method)(
+                    self.url(f"evidence/{self.own_evidence.id}/"),
+                    {"file": upload(f"{method}.txt")},
+                    format="multipart",
+                )
+                self.assertIn(response.status_code, refused)
+        for method, path in [
+            ("patch", f"event/{event.id}/"),
+            ("put", f"event/{event.id}/"),
+            ("post", "event/"),
+            ("patch", f"case/{self.own_case.id}/"),
+            ("put", f"case/{self.own_case.id}/"),
+            ("post", "case/"),
+        ]:
+            with self.subTest(method=method, path=path):
+                response = getattr(self.client, method)(
+                    self.url(path),
+                    {"evidence": upload("with-the-object.txt")},
+                    format="multipart",
+                )
+                self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(Evidence.objects.count(), before)
+        stored = self.own_evidence.file.name
+        self.own_evidence.refresh_from_db()
+        self.assertEqual(self.own_evidence.file.name, stored)
+
+    def test_an_update_keeps_the_events_and_artifacts_they_do_not_see(self):
+        # The group cannot write. Should someone be granted the permission to
+        # change, a case or an event sent back as it was read (without the
+        # events of other networks, without the artifacts) must not lose them
+        self.user.user_permissions.add(
+            *Permission.objects.filter(
+                codename__in=["change_case_network_admin", "change_event_network_admin"]
+            )
+        )
+        artifact = Artifact.objects.create(type="domain", value="manual.example.com")
+        event = self.own_events[2]
+        for related in (self.mixed_case, event):
+            ArtifactRelation.objects.create(
+                artifact=artifact, related=related, auto_created=False
+            )
+
+        def manual_relations(related):
+            return ArtifactRelation.objects.filter(
+                artifact=artifact,
+                object_id=related.id,
+                content_type=ContentType.objects.get_for_model(related),
+                auto_created=False,
+            ).count()
+
+        case_url = self.url(f"case/{self.mixed_case.id}/")
+        event_url = self.url(f"event/{event.id}/")
+        for url, related in [(case_url, self.mixed_case), (event_url, event)]:
+            for method in ("put", "patch"):
+                with self.subTest(url=url, method=method):
+                    read = self.client.get(url).data
+                    data = {k: v for k, v in read.items() if v is not None}
+                    response = getattr(self.client, method)(url, data, format="json")
+                    self.assertEqual(
+                        response.status_code, status.HTTP_200_OK, response.data
+                    )
+                    self.assertEqual(manual_relations(related), 1)
+                    self.assertEqual(
+                        set(self.mixed_case.events.values_list("id", flat=True)),
+                        {event.id, self.other_event.id},
+                    )
+        # and the events cannot be chosen: the list sent is not read
+        response = self.client.patch(case_url, {"events": []}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(self.mixed_case.events.count(), 2)
 
     def test_cannot_change_anything_through_the_network_admin_endpoints(self):
         event = self.own_events[0]
@@ -773,3 +1030,177 @@ class NetworkAdminTestCase(APITestCase):
         # every event of the shared case, counted by the serializer itself
         self.assertEqual(counts[str(self.mixed_case.uuid)], 2)
         self.assertIn("assigned", cases.data["cases"][0])
+
+
+class NetworkAdminGroupMigrationTestCase(TestCase):
+    """
+    The migration that repairs the "Network Admin" group of the installations
+    already running: only the permissions the shipped group got wrong change.
+    """
+
+    # What the group of the previous fixture held
+    OLD = {
+        "view_group",
+        "view_permission",
+        "add_artifact",
+        "add_communicationchanneltyperelation",
+        "change_communicationchanneltyperelation",
+        "delete_communicationchanneltyperelation",
+        "view_communicationchanneltyperelation",
+        "view_minified_artifact",
+        "view_minified_case",
+        "view_minified_user",
+        "add_edge",
+        "view_emailmessage",
+        "delete_event_network_admin",
+        "change_network_network_admin",
+        "change_taxonomy",
+        "delete_taxonomy",
+        "view_case_network_admin",
+        "view_dashboard",
+        "can_mark_event_as_solved",
+        "view_minified_entity",
+        "view_minified_feed",
+        "view_minified_priority",
+        "view_minified_taxonomy",
+        "view_minified_tlp",
+    }
+
+    def setUp(self):
+        self.migration = import_module(
+            "ngen.migrations.0040_network_admin_group_permissions"
+        )
+
+    def migrate(self):
+        self.migration.repair_network_admin_group(
+            apps, SimpleNamespace(connection=connection)
+        )
+
+    def group_with(self, name, codenames):
+        group = Group.objects.create(name=name)
+        permissions = Permission.objects.filter(
+            codename__in=codenames, content_type__app_label__in=["ngen", "auth"]
+        )
+        self.assertEqual(permissions.count(), len(codenames))
+        group.permissions.set(permissions)
+        return group
+
+    def codenames(self, group):
+        return set(group.permissions.values_list("codename", flat=True))
+
+    def test_the_lists_of_the_migration_are_the_change_of_the_fixture(self):
+        mistaken = {codename for codename, _, _ in self.migration.SHIPPED_BY_MISTAKE}
+        missing = {codename for codename, _, _ in self.migration.MISSING}
+        self.assertEqual(mistaken, self.OLD - NETWORK_ADMIN_PERMISSIONS)
+        self.assertEqual(missing, NETWORK_ADMIN_PERMISSIONS - self.OLD)
+        # every one of them names a permission that exists
+        for codename, app_label, model in (
+            self.migration.SHIPPED_BY_MISTAKE + self.migration.MISSING
+        ):
+            with self.subTest(codename=codename):
+                self.assertTrue(
+                    Permission.objects.filter(
+                        codename=codename,
+                        content_type__app_label=app_label,
+                        content_type__model=model,
+                    ).exists()
+                )
+
+    def test_an_installation_with_the_old_group_is_repaired(self):
+        group = self.group_with("Network Admin", self.OLD)
+        self.migrate()
+        self.assertEqual(self.codenames(group), NETWORK_ADMIN_PERMISSIONS)
+
+    def test_what_an_administrator_added_by_hand_is_kept(self):
+        added = {"view_minified_contact", "add_evidence_network_admin"}
+        group = self.group_with("Network Admin", self.OLD | added)
+        self.migrate()
+        self.assertEqual(self.codenames(group), NETWORK_ADMIN_PERMISSIONS | added)
+
+    def test_other_groups_are_not_touched(self):
+        # A group made to measure, a copy of the shipped one under another
+        # name, and a role that holds some of the same permissions by design
+        custom = self.group_with("Network Admin of the campus", self.OLD)
+        other = self.group_with("Taxonomists", {"change_taxonomy", "delete_taxonomy"})
+        self.group_with("Network Admin", self.OLD)
+        self.migrate()
+        self.assertEqual(self.codenames(custom), self.OLD)
+        self.assertEqual(self.codenames(other), {"change_taxonomy", "delete_taxonomy"})
+
+    def test_a_renamed_or_deleted_group_is_nothing_to_repair(self):
+        renamed = self.group_with("Administradores de red", self.OLD)
+        self.migrate()
+        self.assertEqual(self.codenames(renamed), self.OLD)
+        self.assertFalse(Group.objects.filter(name="Network Admin").exists())
+
+    def test_a_new_installation_is_left_alone(self):
+        # No groups when the migrations run: none is created
+        self.migrate()
+        self.assertFalse(Group.objects.exists())
+        # and the group the fixture loads afterwards is already as it should
+        call_command("loaddata", "group", verbosity=0)
+        group = Group.objects.get(name="Network Admin")
+        self.assertEqual(self.codenames(group), NETWORK_ADMIN_PERMISSIONS)
+        others = {g.name: self.codenames(g) for g in Group.objects.exclude(pk=group.pk)}
+        self.migrate()
+        self.assertEqual(self.codenames(group), NETWORK_ADMIN_PERMISSIONS)
+        self.assertEqual(
+            others,
+            {g.name: self.codenames(g) for g in Group.objects.exclude(pk=group.pk)},
+        )
+
+    def test_running_it_twice_changes_nothing(self):
+        group = self.group_with("Network Admin", self.OLD | {"view_minified_contact"})
+        self.migrate()
+        once = self.codenames(group)
+        self.migrate()
+        self.assertEqual(self.codenames(group), once)
+
+    def test_a_permission_of_the_same_name_on_another_model_is_kept(self):
+        group = self.group_with("Network Admin", self.OLD)
+        homonym = Permission.objects.create(
+            codename="change_taxonomy",
+            name="Not the one of the taxonomies",
+            content_type=ContentType.objects.get_for_model(Feed),
+        )
+        group.permissions.add(homonym)
+        self.migrate()
+        self.assertTrue(group.permissions.filter(pk=homonym.pk).exists())
+        self.assertEqual(
+            self.codenames(group), NETWORK_ADMIN_PERMISSIONS | {"change_taxonomy"}
+        )
+        self.assertEqual(
+            group.permissions.filter(codename="change_taxonomy").count(), 1
+        )
+
+    def test_a_permission_that_does_not_exist_yet_is_created(self):
+        # An installation several releases behind: the permissions of the
+        # models are created once the migrations have run, after this one
+        group = self.group_with("Network Admin", self.OLD)
+        Permission.objects.filter(
+            codename__in=["view_minified_tag", "view_minified_state"]
+        ).delete()
+        self.migrate()
+        self.assertEqual(self.codenames(group), NETWORK_ADMIN_PERMISSIONS)
+
+    def test_the_migration_runs_on_an_installation_several_releases_behind(self):
+        # The migration as migrate runs it, with the historical models: back
+        # to the one before, the old group, a permission that is not there yet
+        executor = MigrationExecutor(connection)
+        executor.migrate([("ngen", "0039_widen_email_message_ids")])
+        group = self.group_with("Network Admin", self.OLD | {"view_minified_contact"})
+        custom = self.group_with("Network Admin of the campus", self.OLD)
+        Permission.objects.filter(codename="view_minified_tag").delete()
+
+        executor = MigrationExecutor(connection)
+        executor.migrate([("ngen", "0040_network_admin_group_permissions")])
+
+        self.assertEqual(
+            self.codenames(group),
+            NETWORK_ADMIN_PERMISSIONS | {"view_minified_contact"},
+        )
+        self.assertEqual(self.codenames(custom), self.OLD)
+        # as post_migrate would have left it: one permission of each
+        self.assertEqual(
+            Permission.objects.filter(codename="view_minified_tag").count(), 1
+        )
