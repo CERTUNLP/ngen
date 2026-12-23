@@ -22,41 +22,48 @@ const eventInfo = (event) => ({
 // Reads the selected events and all their descendants again, so the scope is not computed from
 // relations that changed after their page was loaded (e.g. new events merged automatically).
 //   fetchEvent: url -> promise of the axios response of that event
+//   fetchChildren: url -> promise of the events merged directly into that one, as the API lists them
+// The selected events are read one by one. Below them the tree is read by listing the children of
+// each event that has any, so a parent with hundreds of merged events costs a few requests and
+// not one per child.
 // Returns { infoById, missing, error }:
 //   missing: selected URLs that no longer exist (404)
 //   error: true when some event could not be verified for any other reason; nothing else is valid then
-// A descendant that answers 404 is kept as a leaf: it was listed by its parent, but it is either
-// already gone or out of the reach of this user, and in both cases its own children can't be read.
-const loadDeletionInfo = async (selectedUrls, fetchEvent) => {
+// A child that its parent names but the listing does not return (out of the reach of this user in
+// the network admin API) is kept as a leaf: it is counted, but its own children can't be read.
+const loadDeletionInfo = async (selectedUrls, fetchEvent, fetchChildren) => {
+  const failed = { infoById: {}, missing: [], error: true };
   const infoById = {};
   const missing = [];
-  const selectedIds = new Set(selectedUrls.map(eventId));
-  const requested = new Set(selectedIds);
-  let pending = [...selectedUrls];
-
-  while (pending.length > 0) {
-    const results = await Promise.allSettled(pending.map((url) => fetchEvent(url)));
-    const next = [];
-    for (let i = 0; i < results.length; i++) {
-      const url = pending[i];
-      const result = results[i];
-      if (result.status === "fulfilled") {
-        const event = result.value.data;
-        infoById[eventId(url)] = eventInfo(event);
-        (event.children || []).forEach((childUrl) => {
-          const childId = eventId(childUrl);
-          if (!requested.has(childId)) {
-            requested.add(childId);
-            next.push(childUrl);
-          }
-        });
-      } else if (result.reason?.response?.status === 404) {
-        if (selectedIds.has(eventId(url))) missing.push(url);
-      } else {
-        return { infoById: {}, missing: [], error: true };
-      }
+  const listed = new Set();
+  let parents = [];
+  const remember = (url, event) => {
+    const id = eventId(url);
+    infoById[id] = eventInfo(event);
+    if (infoById[id].children.length > 0 && !listed.has(id)) {
+      listed.add(id);
+      parents.push(url);
     }
-    pending = next;
+  };
+
+  const results = await Promise.allSettled(selectedUrls.map((url) => fetchEvent(url)));
+  for (let i = 0; i < results.length; i++) {
+    const result = results[i];
+    if (result.status === "fulfilled") {
+      remember(selectedUrls[i], result.value.data);
+    } else if (result.reason?.response?.status === 404) {
+      missing.push(selectedUrls[i]);
+    } else {
+      return failed;
+    }
+  }
+
+  while (parents.length > 0) {
+    const level = parents;
+    parents = [];
+    const childrenByParent = await Promise.allSettled(level.map((url) => fetchChildren(url)));
+    if (childrenByParent.some((result) => result.status === "rejected")) return failed;
+    childrenByParent.forEach((result) => result.value.forEach((child) => remember(child.url, child)));
   }
 
   return { infoById, missing, error: false };
@@ -68,8 +75,8 @@ const loadDeletionInfo = async (selectedUrls, fetchEvent) => {
 // Returns:
 //   toDelete: selected URLs to request; the ones under another selected event are left out,
 //     because deleting that ancestor already deletes them
-//   cascadeByUrl: url of toDelete -> { selected, merged, selectedUrls }: its descendants, split into
-//     the ones the user also selected (they share its outcome) and the ones not selected
+//   cascadeByUrl: url of toDelete -> { selectedUrls, merged }: its descendants, split into the ones
+//     the user also selected (they share its outcome) and how many were not selected
 //   cascaded: events that are deleted without having been selected
 //   inCase: selected events that belong to a case
 const getDeletionScope = (selectedUrls, infoById) => {
@@ -113,7 +120,7 @@ const getDeletionScope = (selectedUrls, infoById) => {
     toDelete.map((url) => {
       const below = descendants[eventId(url)];
       const selectedBelow = selectedUrls.filter((selected) => below.has(eventId(selected)));
-      return [url, { selected: selectedBelow.length, merged: below.size - selectedBelow.length, selectedUrls: selectedBelow }];
+      return [url, { selectedUrls: selectedBelow, merged: below.size - selectedBelow.length }];
     })
   );
   const cascaded = Object.values(cascadeByUrl).reduce((total, cascade) => total + cascade.merged, 0);
@@ -128,15 +135,19 @@ const getDeletionScope = (selectedUrls, infoById) => {
 //   deleted / failed: selected events deleted or not, counting the selected ones under each request
 //   merged: events not selected that were deleted along
 //   failedUrls: selected URLs that are still there, to keep them selected and be able to retry
+// A request answered with 404 counts as deleted: the event is gone, which is what was asked for
+// (someone else deleted it, or it went with another event of the same batch).
 const summarizeDeletion = (urls, results, cascadeByUrl = {}) => {
   const summary = { deleted: 0, failed: 0, merged: 0, failedUrls: [] };
   results.forEach((result, i) => {
-    const { selected = 0, merged = 0, selectedUrls = [] } = cascadeByUrl[urls[i]] || {};
+    const { selectedUrls = [], merged = 0 } = cascadeByUrl[urls[i]] || {};
     if (result.status === "fulfilled") {
-      summary.deleted += 1 + selected;
+      summary.deleted += 1 + selectedUrls.length;
       summary.merged += merged;
+    } else if (result.reason?.response?.status === 404) {
+      summary.deleted += 1 + selectedUrls.length;
     } else {
-      summary.failed += 1 + selected;
+      summary.failed += 1 + selectedUrls.length;
       summary.failedUrls.push(urls[i], ...selectedUrls);
     }
   });

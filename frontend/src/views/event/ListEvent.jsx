@@ -13,7 +13,7 @@ import setAlert from "../../utils/setAlert";
 import { getDeletionScope, loadDeletionInfo } from "../../utils/bulkDeleteEvents";
 import { patchCase } from "../../api/services/cases";
 //filters
-import { getEvents, getEvent, mergeEvent, deleteEvents } from "../../api/services/events";
+import { getEvents, getEvent, getEventChildren, mergeEvent, deleteEvents } from "../../api/services/events";
 import { getMinifiedFeed } from "../../api/services/feeds";
 import { getMinifiedTaxonomy } from "../../api/services/taxonomies";
 import { getMinifiedTlp } from "../../api/services/tlp";
@@ -292,7 +292,7 @@ const ListEvent = ({ routeParams }) => {
     const refreshScope = () => {
       // A copy: merge() shifts the selection array in place, which an alias would not notice
       const snapshot = [...selectedEventRef.current];
-      return loadDeletionInfo(snapshot, getEvent).then(({ infoById, missing, error }) => {
+      return loadDeletionInfo(snapshot, getEvent, getEventChildren).then(({ infoById, missing, error }) => {
         const current = selectedEventRef.current;
         if (current.length === 0) return;
         // Selection changed while refreshing: refresh again for the new selection
@@ -309,13 +309,21 @@ const ListEvent = ({ routeParams }) => {
         // A 404 confirms the event is already gone (e.g. deleted from its row): drop it from the selection
         if (missing.length > 0) {
           setSelectedEvent((prev) => prev.filter((url) => !missing.includes(url)));
-          if (missing.length === snapshot.length) return;
+          if (missing.length === snapshot.length) {
+            // Nothing left to delete: say so instead of doing nothing
+            setAlert(t("ngen.delete.events.already_deleted"), "success", "event");
+            reloadPage();
+            return;
+          }
         }
         setShowDeleteModal(true);
       });
     };
     refreshScope()
-      .catch(() => setAlert(t("ngen.delete.events.scope_error"), "error", "event"))
+      .catch((error) => {
+        console.error(error);
+        setAlert(t("ngen.delete.events.scope_error"), "error", "event");
+      })
       .finally(() => setLoadingDeleteScope(false));
   };
 
@@ -335,7 +343,7 @@ const ListEvent = ({ routeParams }) => {
     deleteEvents(toDelete, cascadeByUrl)
       .then(({ failedUrls }) => {
         // The events that could not be deleted stay selected, so the deletion can be retried
-        setSelectedEvent(selectedEvent.filter((url) => failedUrls.includes(url)));
+        setSelectedEvent((prev) => prev.filter((url) => failedUrls.includes(url)));
         setShowDeleteModal(false);
         setCurrentPage(1);
         reloadPage();
@@ -501,8 +509,8 @@ const ListEvent = ({ routeParams }) => {
                   </Badge>
                 </Button>
               </PermissionCheck>
-              {/* The network admin API asks for its own permission, but on that route the button is also
-                  kept for those who may delete events at all, like the delete button of each row */}
+              {/* On the network admin route both permissions are required: the one its API asks for, and
+                  delete_event, which is what the delete button of each row asks for on every route */}
               <PermissionCheck permissions={routeParams.asNetworkAdmin ? ["delete_event", "delete_event_network_admin"] : "delete_event"}>
                 <Button
                   disabled={selectedEvent.length === 0 || loadingDeleteScope}
