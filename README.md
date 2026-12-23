@@ -82,6 +82,18 @@ docker compose -f docker-compose.dev.yml up
 ```
 
 
+### Upgrading a running installation
+
+```bash
+python manage.py migrate            # the entrypoint of the image already runs it
+python manage.py syncgroups --dry-run   # what the shipped groups would be granted
+python manage.py syncgroups         # grant it; permissions added by hand are kept
+```
+
+- A release that splits a permission grants the new ones, in its migration, to every group and user that held the old one, so nobody loses what they could do. `syncgroups` adds what a release gives to the shipped groups (`ngen/fixtures/group.json`), which is only loaded on a brand new installation.
+- The web interface receives the permissions of a user when they log in and keeps that list for the whole session; reloading the page or renewing the token does not refresh it. After an upgrade, or after any change to the permissions of a user or of one of their groups, the user has to **log out and log in again** to see the buttons and menus of the permissions they were granted. The API checks the permissions on every request, so only what is shown is out of date, never what is allowed.
+- Email queue: sending, resending and retrying a message need `send_emailmessage`, discarding a pending one `discard_emailmessage` and cancelling one on its way `cancel_emailmessage`. Queueing (`add_emailmessage`) or editing (`change_emailmessage`) a message does not open any of them.
+
 ### Detailed configuration
 
 There are four configuration files in the `docker/.env` directory. You can edit them to customize the app.
