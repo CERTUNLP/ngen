@@ -74,6 +74,16 @@ class TestAnonymousAccess(APITestCase):
         self.assertEqual(self.client.get("/api/comment/1/").status_code, 404)
         self.assertEqual(self.client.post("/api/comment/create/").status_code, 404)
 
+    def test_the_index_of_the_api_needs_a_login(self):
+        self.assertEqual(self.client.get("/api/").status_code, 401)
+
+    def test_the_network_admin_endpoints_need_a_login(self):
+        for path in ("event", "case", "evidence", "network", "contact"):
+            url = f"/api/networkadmin/{path}/"
+            for method in ("get", "post", "options"):
+                with self.subTest(method=method, url=url):
+                    self.assertEqual(getattr(self.client, method)(url).status_code, 401)
+
     def test_what_is_public_stays_public(self):
         self.assertEqual(self.client.get("/api/health/").status_code, 200)
         self.assertEqual(self.client.get("/api/ngenconfig/").status_code, 200)
