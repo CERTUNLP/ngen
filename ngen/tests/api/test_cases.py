@@ -383,7 +383,11 @@ class TestCase(TagBehaviourTestMixin, APITestCaseWithLogin):
         The list filtered by event taxonomy returns each case that has at least
         one event of that taxonomy, once, and nothing else.
         """
-        other_taxonomy = Taxonomy.objects.exclude(pk=self.taxonomy.pk).first()
+        # Taxonomies picked by slug: none of them is an alias, which would be
+        # replaced by its target when the event is saved
+        other_taxonomy = Taxonomy.objects.get(slug="copyright")
+        unused_taxonomy = Taxonomy.objects.get(slug="botnet")
+        cases_before = Case.objects.count()
 
         def create_case():
             return Case.objects.create(
@@ -430,14 +434,12 @@ class TestCase(TagBehaviourTestMixin, APITestCaseWithLogin):
         self.assertEqual(listed(self.taxonomy.pk), urls_of(case_with_two, case_mixed))
         self.assertEqual(listed(other_taxonomy.pk), urls_of(case_mixed, case_other))
 
-        unused_taxonomy = Taxonomy.objects.exclude(
-            pk__in=[self.taxonomy.pk, other_taxonomy.pk]
-        ).first()
         self.assertEqual(listed(unused_taxonomy.pk), [])
 
         # Without the filter every case is listed
         response = self.client.get(self.url_list)
-        self.assertEqual(response.data["count"], 4)
+        self.assertEqual(response.data["count"], cases_before + 4)
+        self.assertEqual(Case.objects.count(), cases_before + 4)
 
         # A value that is not an id is refused instead of ignored
         response = self.client.get(self.url_list, {"event_taxonomy": "not-an-id"})

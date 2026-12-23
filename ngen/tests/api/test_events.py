@@ -581,6 +581,10 @@ class TestEvent(TagBehaviourTestMixin, APITestCaseWithLogin):
         direct children: an event can be created under one that is already
         merged, and the parent only lists the first level. Whoever warns about
         what a deletion takes with it has to walk the whole tree.
+
+        The tree is built through the API on purpose: that is how such an event
+        gets created today. If creating an event under a merged one is refused
+        some day, build it another way or drop the grandchild.
         """
 
         def post_event(domain, parent=None):
@@ -605,6 +609,22 @@ class TestEvent(TagBehaviourTestMixin, APITestCaseWithLogin):
         response = self.client.get(self.url_detail(root.pk))
         self.assertEqual(
             response.data["children"], [self.base_url + self.url_detail(child.pk)]
+        )
+
+        # The rest of the tree is reached by listing the children of an event,
+        # each of which says whether it has children of its own
+        response = self.client.get(
+            self.url_list, {"parent": root.pk, "page_size": 100, "page": 1}
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [(event["url"], event["children"]) for event in response.data["results"]],
+            [
+                (
+                    self.base_url + self.url_detail(child.pk),
+                    [self.base_url + self.url_detail(grandchild.pk)],
+                )
+            ],
         )
 
         response = self.client.delete(self.url_detail(root.pk))
