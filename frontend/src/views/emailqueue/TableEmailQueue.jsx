@@ -182,7 +182,7 @@ const TableEmailQueue = ({
                         text={t("ngen.email_queue.discard")}
                         onClick={() => onDiscard(msg)}
                         disabled={sendingId === msg.id}
-                        permissions="change_emailmessage"
+                        permissions="discard_emailmessage"
                       />
                     </>
                   )}
@@ -193,7 +193,7 @@ const TableEmailQueue = ({
                       text={t("ngen.email_queue.cancel")}
                       onClick={() => onCancel(msg)}
                       disabled={sendingId === msg.id}
-                      permissions="change_emailmessage"
+                      permissions="cancel_emailmessage"
                     />
                   )}
                   {msg.status === "sent" && (

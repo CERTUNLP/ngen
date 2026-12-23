@@ -1,0 +1,157 @@
+import React from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { getEmailMessages, getEmailQueueStats } from "api/services/emailqueue";
+import EmailQueue from "./EmailQueue";
+import TableEmailQueue from "./TableEmailQueue";
+
+/**
+ * The queue shows each control to whoever holds the permission of its action,
+ * the same one the api asks for: sending, resending and retrying go with
+ * send_emailmessage, discarding with discard_emailmessage and cancelling with
+ * cancel_emailmessage. Editing a message (change_emailmessage) shows none.
+ */
+
+let user;
+
+// vitest lifts the mocks above the imports
+vi.mock("../../store", () => ({
+  default: {
+    getState: () => ({ account: { user }, message: {} }),
+    subscribe: () => () => {}
+  }
+}));
+// the real one imports every view of the app
+vi.mock("routes", () => ({ default: [] }));
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({ t: (key) => key })
+}));
+vi.mock("api/services/emailqueue", () => ({
+  getEmailMessages: vi.fn(),
+  getEmailQueueStats: vi.fn(),
+  getEmailFailmsg: vi.fn(),
+  sendQueuedEmail: vi.fn(),
+  resendEmail: vi.fn(),
+  sendAllPending: vi.fn(),
+  discardEmail: vi.fn(),
+  retryEmail: vi.fn(),
+  cancelEmail: vi.fn()
+}));
+vi.mock("api/services/setting", () => ({ patchSetting: vi.fn() }));
+vi.mock("components/Alert/Alert", () => ({ default: () => null }));
+vi.mock("components/Pagination/AdvancedPagination", () => ({ default: () => null }));
+vi.mock("./DetailModalEmailQueue", () => ({ default: () => null }));
+
+const MESSAGES = ["pending", "sending", "sent", "cancelled", "failed"].map((status, index) => ({
+  id: index + 1,
+  status,
+  subject: status,
+  recipients: [{ email: "to@ngen.test" }],
+  retried: false
+}));
+
+// how many buttons of each action the five messages above give
+const CONTROLS = {
+  send_now: 1,
+  resend: 2,
+  retry: 1,
+  discard: 1,
+  cancel: 1
+};
+
+const countControls = () =>
+  Object.fromEntries(
+    Object.keys(CONTROLS).map((control) => [
+      control,
+      screen.queryAllByRole("button", { name: new RegExp(`ngen\\.email_queue\\.${control}$`) }).length
+    ])
+  );
+
+const renderTable = (permissions, is_superuser = false) => {
+  user = { permissions, is_superuser };
+  const noop = () => {};
+  render(
+    <MemoryRouter>
+      <TableEmailQueue
+        messages={MESSAGES}
+        loading={false}
+        sendingId={null}
+        onSendNow={noop}
+        onResend={noop}
+        onRetry={noop}
+        onCancel={noop}
+        onDiscard={noop}
+        onShowDetail={noop}
+      />
+    </MemoryRouter>
+  );
+  return countControls();
+};
+
+const renderQueue = async (permissions) => {
+  user = { permissions, is_superuser: false };
+  getEmailQueueStats.mockResolvedValue({ pending: 1, auto_send: true });
+  getEmailMessages.mockResolvedValue({ data: { results: MESSAGES, count: MESSAGES.length } });
+  render(
+    <MemoryRouter>
+      <EmailQueue />
+    </MemoryRouter>
+  );
+  await waitFor(() => expect(screen.getByRole("checkbox").checked).toBe(true));
+};
+
+beforeEach(() => {
+  cleanup();
+});
+
+describe("row controls of the email queue", () => {
+  it("shows none to who only reads the queue", () => {
+    expect(renderTable(["view_emailmessage"])).toEqual({ send_now: 0, resend: 0, retry: 0, discard: 0, cancel: 0 });
+  });
+
+  it("shows none to who may queue, edit and delete messages", () => {
+    const permissions = ["view_emailmessage", "add_emailmessage", "change_emailmessage", "delete_emailmessage"];
+    expect(renderTable(permissions)).toEqual({ send_now: 0, resend: 0, retry: 0, discard: 0, cancel: 0 });
+  });
+
+  it("shows sending, resending and retrying with send_emailmessage", () => {
+    expect(renderTable(["view_emailmessage", "send_emailmessage"])).toEqual({ ...CONTROLS, discard: 0, cancel: 0 });
+  });
+
+  it("shows discarding with discard_emailmessage only", () => {
+    expect(renderTable(["view_emailmessage", "discard_emailmessage"])).toEqual({ send_now: 0, resend: 0, retry: 0, discard: 1, cancel: 0 });
+  });
+
+  it("shows cancelling with cancel_emailmessage only", () => {
+    expect(renderTable(["view_emailmessage", "cancel_emailmessage"])).toEqual({ send_now: 0, resend: 0, retry: 0, discard: 0, cancel: 1 });
+  });
+
+  it("shows every control to who holds the three and to a superuser", () => {
+    expect(renderTable(["send_emailmessage", "discard_emailmessage", "cancel_emailmessage"])).toEqual(CONTROLS);
+    cleanup();
+    expect(renderTable([], true)).toEqual(CONTROLS);
+  });
+});
+
+describe("header controls of the email queue", () => {
+  const sendAll = () => screen.queryByRole("button", { name: "ngen.email_queue.send_all" });
+
+  it("hides send all and locks the auto-send switch for who only reads the queue", async () => {
+    await renderQueue(["view_emailmessage", "change_emailmessage"]);
+    expect(sendAll()).toBeNull();
+    expect(screen.getByRole("checkbox").disabled).toBe(true);
+  });
+
+  it("shows send all with send_emailmessage", async () => {
+    await renderQueue(["view_emailmessage", "send_emailmessage"]);
+    expect(sendAll()).not.toBeNull();
+    expect(screen.getByRole("checkbox").disabled).toBe(true);
+  });
+
+  it("lets who may change the settings switch auto-send", async () => {
+    await renderQueue(["view_emailmessage", "change_constance"]);
+    expect(sendAll()).toBeNull();
+    expect(screen.getByRole("checkbox").disabled).toBe(false);
+  });
+});
