@@ -501,7 +501,9 @@ const ListEvent = ({ routeParams }) => {
                   </Badge>
                 </Button>
               </PermissionCheck>
-              <PermissionCheck permissions={routeParams.asNetworkAdmin ? "delete_event_network_admin" : "delete_event"}>
+              {/* The network admin API asks for its own permission, but on that route the button is also
+                  kept for those who may delete events at all, like the delete button of each row */}
+              <PermissionCheck permissions={routeParams.asNetworkAdmin ? ["delete_event", "delete_event_network_admin"] : "delete_event"}>
                 <Button
                   disabled={selectedEvent.length === 0 || loadingDeleteScope}
                   size="lm"
