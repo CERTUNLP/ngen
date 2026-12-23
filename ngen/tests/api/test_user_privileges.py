@@ -212,6 +212,56 @@ class TestUserAdministration(APITestCase):
         self.assertNotContains(response, 'name="is_superuser"')
         self.assertNotContains(response, 'name="groups"')
 
+    def test_the_admin_site_leaves_a_user_beyond_reach_alone(self):
+        # Changing a user on the admin site includes setting their password:
+        # whoever holds something the staff member does not is only shown
+        self.admin.is_staff = True
+        self.admin.save()
+        self.admin.user_permissions.add(Permission.objects.get(codename="delete_user"))
+        grouped = user_with("grouped")
+        grouped.groups.add(Group.objects.create(name="Elsewhere"))
+        permitted = user_with("permitted", "view_event")
+        web = APIClient()
+        web.force_login(self.admin)
+        new = {"password1": "Another1!x", "password2": "Another1!x"}
+        for user in (self.superuser, grouped, permitted):
+            with self.subTest(user=user.username):
+                before = user.password
+                page = f"/api/admin/ngen/user/{user.pk}/"
+                self.assertEqual(web.get(f"{page}password/").status_code, 403)
+                self.assertEqual(web.post(f"{page}password/", new).status_code, 403)
+                response = web.post(f"{page}change/", {"email": "mine@evil.test"})
+                self.assertEqual(response.status_code, 403)
+                response = web.post(f"{page}delete/", {"post": "yes"})
+                self.assertEqual(response.status_code, 403)
+                # the action of the list asks user by user too
+                response = web.post(
+                    "/api/admin/ngen/user/",
+                    {
+                        "action": "delete_selected",
+                        "_selected_action": [user.pk],
+                        "post": "yes",
+                    },
+                )
+                self.assertEqual(response.status_code, 403)
+                user.refresh_from_db()
+                self.assertEqual(user.password, before)
+                self.assertNotEqual(user.email, "mine@evil.test")
+        # a user within reach, as before; and a superuser reaches everybody
+        page = f"/api/admin/ngen/user/{self.target.pk}/"
+        self.assertEqual(web.post(f"{page}password/", new).status_code, 302)
+        self.target.refresh_from_db()
+        self.assertTrue(self.target.check_password("Another1!x"))
+        request = RequestFactory().get(page)
+        request.user = User.objects.get(pk=self.admin.pk)
+        user_admin = admin.site._registry[User]
+        self.assertTrue(user_admin.has_delete_permission(request, self.target))
+        self.assertFalse(user_admin.has_delete_permission(request, grouped))
+        web.force_login(self.superuser)
+        page = f"/api/admin/ngen/user/{grouped.pk}/"
+        self.assertEqual(web.post(f"{page}password/", new).status_code, 302)
+        self.assertEqual(web.post(f"{page}delete/", {"post": "yes"}).status_code, 302)
+
     def test_a_grant_is_logged(self):
         group = Group.objects.create(name="Granted")
         self.admin.groups.add(group)

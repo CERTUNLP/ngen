@@ -5,6 +5,7 @@ from taggit.models import (
 )  #  Import the original Tag model from taggit
 
 from ngen.models import *
+from ngen.serializers.auth import UserSerializer
 
 
 class NetworkAdmin(admin.ModelAdmin):
@@ -15,18 +16,29 @@ class NgenUserAdmin(UserAdmin):
     """
     The admin site follows the rule of the api: nobody grants what they do
     not hold. A staff member who is not a superuser neither touches a
-    superuser nor edits the flags, groups and permissions of anybody.
+    superuser nor a user who holds something they do not (changing them
+    includes setting their password, which would hand the account over), nor
+    edits the flags, groups and permissions of anybody.
     """
 
     PRIVILEGES = ("is_superuser", "is_staff", "groups", "user_permissions")
 
+    @staticmethod
+    def beyond_reach(request, obj):
+        actor = request.user
+        if obj is None or actor.is_superuser:
+            return False
+        return obj.is_superuser or not UserSerializer.within_reach(obj, actor)
+
     def has_change_permission(self, request, obj=None):
-        if obj is not None and obj.is_superuser and not request.user.is_superuser:
+        # the password page asks this same question before it sets one
+        if self.beyond_reach(request, obj):
             return False
         return super().has_change_permission(request, obj)
 
     def has_delete_permission(self, request, obj=None):
-        if obj is not None and obj.is_superuser and not request.user.is_superuser:
+        # asked user by user by the "delete selected" action as well
+        if self.beyond_reach(request, obj):
             return False
         return super().has_delete_permission(request, obj)
 
