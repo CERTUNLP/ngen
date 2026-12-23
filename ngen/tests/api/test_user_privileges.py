@@ -292,6 +292,27 @@ class TestUserAdministration(APITestCase):
         self.assertFalse(self.target.is_active)
         self.assertTrue(is_revoked(refresh))
 
+    def test_changing_the_own_password_on_the_admin_site_closes_them_as_well(self):
+        self.admin.is_staff = True
+        self.admin.save()
+        refresh = RefreshToken.for_user(self.admin)
+        web = APIClient()
+        web.force_login(self.admin)
+        response = web.post(
+            "/api/admin/password_change/",
+            {
+                "old_password": "Secret1!x",
+                "new_password1": "Another1!x",
+                "new_password2": "Another1!x",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        self.admin.refresh_from_db()
+        self.assertTrue(self.admin.check_password("Another1!x"))
+        self.assertTrue(is_revoked(refresh))
+        # and the admin session that did it goes on
+        self.assertEqual(web.get("/api/admin/").status_code, 200)
+
     def test_a_grant_is_logged(self):
         group = Group.objects.create(name="Granted")
         self.admin.groups.add(group)
@@ -624,7 +645,9 @@ class TestGroupAdministration(APITestCase):
         self.assertIn("view_user", self.held())
         # and anything can be taken away
         response = client.patch(
-            page, {"permissions": self.urls("view_group", "change_group")}, format="json"
+            page,
+            {"permissions": self.urls("view_group", "change_group")},
+            format="json",
         )
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(sorted(self.held()), ["change_group", "view_group"])
@@ -650,6 +673,68 @@ class TestGroupAdministration(APITestCase):
             format="json",
         )
         self.assertEqual(response.status_code, 201, response.data)
+
+    def test_a_group_with_more_than_one_holds_is_neither_edited_nor_deleted(self):
+        # Emptying or deleting the group of the administrators would leave
+        # them without a group, within the reach of whoever did it
+        above = Group.objects.create(name="Administrator")
+        above.permissions.add(Permission.objects.get(codename="change_constance"))
+        self.group.permissions.add(Permission.objects.get(codename="delete_group"))
+        page = f"/api/groups/{above.pk}/"
+        for data in ({"permissions": []}, {"name": "Renamed"}):
+            with self.subTest(data=data):
+                response = self.client.patch(page, data, format="json")
+                self.assertEqual(response.status_code, 403, response.data)
+        self.assertEqual(self.client.delete(page).status_code, 403)
+        above.refresh_from_db()
+        self.assertEqual(above.name, "Administrator")
+        self.assertEqual(above.permissions.count(), 1)
+        # one whose permissions the actor holds is theirs to delete
+        below = Group.objects.create(name="Below")
+        below.permissions.add(Permission.objects.get(codename="view_group"))
+        self.assertEqual(
+            self.client.delete(f"/api/groups/{below.pk}/").status_code, 204
+        )
+        response = client_for(self.superuser).delete(page)
+        self.assertEqual(response.status_code, 204)
+
+    def test_only_a_superuser_writes_permissions(self):
+        # Permissions are compared by name: renaming one the group has into
+        # one the actor lacks would grant it without touching the group
+        for codename in (
+            "view_permission",
+            "add_permission",
+            "change_permission",
+            "delete_permission",
+        ):
+            self.group.permissions.add(Permission.objects.get(codename=codename))
+        held = Permission.objects.get(codename="view_group")
+        lacked = Permission.objects.get(codename="change_constance")
+        content_type = f"http://testserver/api/contenttype/{lacked.content_type_id}/"
+        page = f"/api/permission/{held.pk}/"
+        self.assertEqual(self.client.get(page).status_code, 200)
+        response = self.client.patch(
+            page,
+            {"codename": "change_constance_", "content_type": content_type},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403, response.data)
+        self.assertEqual(
+            self.client.delete(f"/api/permission/{lacked.pk}/").status_code, 403
+        )
+        response = self.client.post(
+            "/api/permission/",
+            {"name": "x", "codename": "x", "content_type": content_type},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403, response.data)
+        held.refresh_from_db()
+        self.assertEqual(held.codename, "view_group")
+        self.assertTrue(Permission.objects.filter(pk=lacked.pk).exists())
+        response = client_for(self.superuser).patch(
+            page, {"name": "Can look at groups"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.data)
 
     def test_a_superuser_gives_a_group_anything(self):
         response = client_for(self.superuser).patch(
@@ -680,6 +765,24 @@ class TestGroupAdministration(APITestCase):
         self.assertNotIn("change_constance", self.held())
         response = web.post(page, {"name": "Analist", "permissions": pks(*self.held())})
         self.assertEqual(response.status_code, 302)
+        # a new group follows the rule too
+        add = "/api/admin/auth/group/add/"
+        response = web.post(add, {"name": "New", "permissions": pks("delete_user")})
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(Group.objects.filter(name="New").exists())
+        response = web.post(add, {"name": "New", "permissions": pks("change_user")})
+        self.assertEqual(response.status_code, 302)
+        # and a group with more than the staff member holds is only shown
+        above = Group.objects.create(name="Administrator")
+        above.permissions.add(Permission.objects.get(codename="change_constance"))
+        self.group.permissions.add(Permission.objects.get(codename="delete_group"))
+        above_page = f"/api/admin/auth/group/{above.pk}/"
+        response = web.post(f"{above_page}change/", {"name": "Emptied"})
+        self.assertEqual(response.status_code, 403)
+        response = web.post(f"{above_page}delete/", {"post": "yes"})
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(above.permissions.count(), 1)
+
         web.force_login(self.superuser)
         response = web.post(
             page,
@@ -687,6 +790,45 @@ class TestGroupAdministration(APITestCase):
         )
         self.assertEqual(response.status_code, 302)
         self.assertIn("change_constance", self.held())
+
+    def test_tokens_and_periodic_tasks_are_for_superusers_on_the_admin_site(self):
+        # The packages show there the api token and the refresh tokens of
+        # every user, good to sign in as them, and let a periodic task run
+        # any task with any argument: no model permission opens them
+        self.analist.is_staff = True
+        self.analist.save()
+        for permission in Permission.objects.filter(
+            content_type__app_label__in=(
+                "authtoken",
+                "token_blacklist",
+                "django_celery_beat",
+            )
+        ):
+            self.analist.user_permissions.add(permission)
+        RefreshToken.for_user(self.superuser)
+        pages = (
+            "authtoken/tokenproxy/",
+            "token_blacklist/outstandingtoken/",
+            "token_blacklist/blacklistedtoken/",
+            "django_celery_beat/periodictask/",
+            "django_celery_beat/periodictask/add/",
+            "django_celery_beat/crontabschedule/",
+            "django_celery_beat/intervalschedule/",
+            "django_celery_beat/clockedschedule/",
+            "django_celery_beat/solarschedule/",
+        )
+        web = APIClient()
+        web.force_login(self.analist)
+        for page in pages:
+            with self.subTest(page=page):
+                self.assertEqual(web.get(f"/api/admin/{page}").status_code, 403)
+        index = web.get("/api/admin/")
+        self.assertNotContains(index, "tokenproxy")
+        self.assertNotContains(index, "periodictask")
+        web.force_login(self.superuser)
+        for page in pages:
+            with self.subTest(page=page, user="superuser"):
+                self.assertEqual(web.get(f"/api/admin/{page}").status_code, 200)
 
 
 class TestOwnProfile(APITestCase):
@@ -707,6 +849,14 @@ class TestOwnProfile(APITestCase):
         self.user.refresh_from_db()
         self.assertEqual(self.user.priority_id, before)
         self.assertEqual(self.user.first_name, "Me")
+
+    def test_a_second_password_without_the_first_is_refused_not_an_error(self):
+        response = self.client.patch(
+            f"/api/profile/{self.user.pk}/",
+            {"new_password2": "Another1!x"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400, response.data)
 
     def test_changing_the_own_password_closes_the_other_sessions(self):
         # As the browser does it: the access token of the session, no cookie
@@ -751,14 +901,44 @@ class TestAnalyzerSecrets(APITestCase):
                 "name": "kintun",
                 "type": "kintun",
                 "enabled": True,
-                "config": {"host": "other.test", "api_key": "******"},
+                "description": "edited",
+                "config": {"host": "kintun.test", "api_key": "******"},
             },
             format="json",
         )
         self.assertEqual(response.status_code, 200, response.data)
         self.analyzer.refresh_from_db()
         self.assertEqual(self.analyzer.config["api_key"], "s3cret")
+        self.assertEqual(self.analyzer.description, "edited")
+
+    def test_the_mask_does_not_follow_the_analyzer_to_another_host(self):
+        # Pointing the analyzer somewhere else and keeping the credential
+        # would send it there: a way of reading what the api does not show
+        for moved in (
+            {"host": "evil.test"},
+            {"host": "kintun.test", "port": 8443},
+            {"host": "kintun.test", "ssl": True},
+        ):
+            with self.subTest(moved=moved):
+                response = self.client.patch(
+                    f"/api/analyzer/{self.analyzer.pk}/",
+                    {"config": {**moved, "api_key": "******"}},
+                    format="json",
+                )
+                self.assertEqual(response.status_code, 400, response.data)
+                self.assertIn("api_key", response.data["config"])
+                self.analyzer.refresh_from_db()
+                self.assertEqual(self.analyzer.config["host"], "kintun.test")
+        # with the credential entered again it moves
+        response = self.client.patch(
+            f"/api/analyzer/{self.analyzer.pk}/",
+            {"config": {"host": "other.test", "api_key": "again"}},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.analyzer.refresh_from_db()
         self.assertEqual(self.analyzer.config["host"], "other.test")
+        self.assertEqual(self.analyzer.config["api_key"], "again")
 
     def test_a_new_credential_replaces_the_stored_one(self):
         self.client.patch(
