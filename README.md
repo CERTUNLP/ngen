@@ -81,6 +81,29 @@ cp .env/ngen.dev.env.example .env/ngen.dev.env # Edit the .env file if needed
 docker compose -f docker-compose.dev.yml up
 ```
 
+### Upgrading an existing installation
+
+Pull the new image (or the code) and start the app again: the container applies the pending database migrations on start, there is nothing else to run.
+
+The groups of `ngen/fixtures/group.json` (Administrator, Analist, Incident Responder, Network Admin) are only loaded on a brand new installation, so that the changes an administrator made to them are kept. When a release changes what a shipped group holds, a migration applies that change, and only that change, to the installations already running. The permissions added to a group by hand, the groups created by an administrator and a shipped group that was renamed are never touched.
+
+The migration `0040_network_admin_group_permissions` repairs the "Network Admin" group this way. The group had been shipped with the permissions of other roles, and without the ones to read anything:
+
+- revoked: `delete_event_network_admin`, `change_network_network_admin`, `change_taxonomy`, `delete_taxonomy`, `add_edge`, `add_artifact`, `view_emailmessage`, `view_group`, `view_permission`, `view_minified_user`, `view_minified_case`, `view_minified_artifact` and the four of `communicationchanneltyperelation`;
+- granted: `view_event_network_admin`, `view_evidence_network_admin`, `view_network_network_admin`, `view_networkentity_network_admin`, `view_contact_network_admin`, `view_minified_state` and `view_minified_tag`.
+
+A revoked permission that an administrator does want the group to hold (it cannot be told apart from the one shipped by mistake) has to be granted again after upgrading. If the group was renamed, or the installation is older than the release that shipped that group (its groups were loaded from permission ids, which meant different permissions on each installation), review it by hand with the commands below.
+
+To compare the groups of an installation with the ones shipped, and to bring them in line:
+
+```bash
+python manage.py syncgroups --dry-run                           # what the shipped groups are missing
+python manage.py syncgroups                                     # grant it, nothing is revoked
+python manage.py syncgroups --group "Network Admin" --prune --dry-run   # also what the group holds beyond the fixture
+```
+
+`--prune` revokes every permission the fixture does not define, the ones added by hand included: review the `--dry-run` output before running it without it.
+
 
 ### Detailed configuration
 
