@@ -575,6 +575,45 @@ class TestEvent(TagBehaviourTestMixin, APITestCaseWithLogin):
         with self.assertRaises(Case.DoesNotExist):
             Case.objects.get(pk=event_pk)
 
+    def test_event_delete_removes_descendants_at_every_depth(self):
+        """
+        Deleting an event deletes every event merged into it, not only its
+        direct children: an event can be created under one that is already
+        merged, and the parent only lists the first level. Whoever warns about
+        what a deletion takes with it has to walk the whole tree.
+        """
+
+        def post_event(domain, parent=None):
+            json_data = {
+                "domain": domain,
+                "priority": self.priority_url,
+                "tlp": self.tlp_url,
+                "taxonomy": self.taxonomy_url,
+                "feed": self.feed_url,
+            }
+            if parent:
+                json_data["parent"] = self.base_url + self.url_detail(parent.pk)
+            response = self.client.post(self.url_list, data=json_data)
+            self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+            return Event.objects.get(domain=domain)
+
+        root = post_event("root.cascade.com")
+        child = post_event("child.cascade.com", parent=root)
+        grandchild = post_event("grandchild.cascade.com", parent=child)
+        unrelated = post_event("unrelated.cascade.com")
+
+        response = self.client.get(self.url_detail(root.pk))
+        self.assertEqual(
+            response.data["children"], [self.base_url + self.url_detail(child.pk)]
+        )
+
+        response = self.client.delete(self.url_detail(root.pk))
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(
+            Event.objects.filter(pk__in=[root.pk, child.pk, grandchild.pk]).exists()
+        )
+        self.assertTrue(Event.objects.filter(pk=unrelated.pk).exists())
+
     @use_test_email_env()
     @override_config(CASE_REPORT_NEW_CASES=True)
     @override_settings(CELERY_TASK_ALWAYS_EAGER=True)
