@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { eventId, eventInfo, getDeletionScope, loadDeletionInfo } from "./bulkDeleteEvents";
+import { eventId, eventInfo, getDeletionScope, loadDeletionInfo, summarizeDeletion } from "./bulkDeleteEvents";
 
 /**
  * A bulk delete tells the user how many events will go before asking for
@@ -167,5 +167,35 @@ describe("getDeletionScope", () => {
     const scope = await scopeOf([url(1), url(2), url(3)], events);
 
     expect(scope.inCase).toBe(2);
+  });
+});
+
+describe("summarizeDeletion", () => {
+  const ok = { status: "fulfilled", value: {} };
+  const ko = { status: "rejected", reason: {} };
+
+  it("counts every selected event as deleted when all the requests succeed", () => {
+    const cascadeByUrl = {
+      [url(1)]: { selected: 1, merged: 2, selectedUrls: [url(3)] },
+      [url(5)]: { selected: 0, merged: 0, selectedUrls: [] }
+    };
+
+    expect(summarizeDeletion([url(1), url(5)], [ok, ok], cascadeByUrl)).toEqual({ deleted: 3, failed: 0, merged: 2, failedUrls: [] });
+  });
+
+  it("keeps apart the events that failed, with the selected ones that went with them", () => {
+    const cascadeByUrl = {
+      [url(1)]: { selected: 1, merged: 2, selectedUrls: [url(3)] },
+      [url(5)]: { selected: 0, merged: 1, selectedUrls: [] }
+    };
+
+    const summary = summarizeDeletion([url(1), url(5)], [ko, ok], cascadeByUrl);
+
+    // The merged events under the one that failed were not deleted either
+    expect(summary).toEqual({ deleted: 1, failed: 2, merged: 1, failedUrls: [url(1), url(3)] });
+  });
+
+  it("works without cascade information", () => {
+    expect(summarizeDeletion([url(1), url(2)], [ok, ko])).toEqual({ deleted: 1, failed: 1, merged: 0, failedUrls: [url(2)] });
   });
 });

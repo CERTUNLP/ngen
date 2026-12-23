@@ -333,8 +333,9 @@ const ListEvent = ({ routeParams }) => {
     setDeleting(true);
     const { toDelete, cascadeByUrl } = getDeletionScope(selectedEvent, deletionInfoById.current);
     deleteEvents(toDelete, cascadeByUrl)
-      .then(() => {
-        setSelectedEvent([]);
+      .then(({ failedUrls }) => {
+        // The events that could not be deleted stay selected, so the deletion can be retried
+        setSelectedEvent(selectedEvent.filter((url) => failedUrls.includes(url)));
         setShowDeleteModal(false);
         setCurrentPage(1);
         reloadPage();

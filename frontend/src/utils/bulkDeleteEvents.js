@@ -122,4 +122,25 @@ const getDeletionScope = (selectedUrls, infoById) => {
   return { toDelete, cascadeByUrl, cascaded, inCase };
 };
 
-export { eventId, eventInfo, loadDeletionInfo, getDeletionScope };
+// Outcome of the requests of a bulk delete.
+//   urls: requested URLs (toDelete); results: what Promise.allSettled gave for them, in the same order
+// Returns:
+//   deleted / failed: selected events deleted or not, counting the selected ones under each request
+//   merged: events not selected that were deleted along
+//   failedUrls: selected URLs that are still there, to keep them selected and be able to retry
+const summarizeDeletion = (urls, results, cascadeByUrl = {}) => {
+  const summary = { deleted: 0, failed: 0, merged: 0, failedUrls: [] };
+  results.forEach((result, i) => {
+    const { selected = 0, merged = 0, selectedUrls = [] } = cascadeByUrl[urls[i]] || {};
+    if (result.status === "fulfilled") {
+      summary.deleted += 1 + selected;
+      summary.merged += merged;
+    } else {
+      summary.failed += 1 + selected;
+      summary.failedUrls.push(urls[i], ...selectedUrls);
+    }
+  });
+  return summary;
+};
+
+export { eventId, eventInfo, loadDeletionInfo, getDeletionScope, summarizeDeletion };
