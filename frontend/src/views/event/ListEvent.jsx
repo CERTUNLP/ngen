@@ -10,6 +10,7 @@ import FilterSelectWithDefault from "../../components/Filter/FilterSelectWithDef
 import AdvancedPagination from "../../components/Pagination/AdvancedPagination";
 import ModalConfirm from "../../components/Modal/ModalConfirm";
 import setAlert from "../../utils/setAlert";
+import { getDeletionScope, loadDeletionInfo } from "../../utils/bulkDeleteEvents";
 import { patchCase } from "../../api/services/cases";
 //filters
 import { getEvents, getEvent, mergeEvent, deleteEvents } from "../../api/services/events";
@@ -52,8 +53,9 @@ const ListEvent = ({ routeParams }) => {
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [loadingDeleteScope, setLoadingDeleteScope] = useState(false);
-  // url -> { case, parent, children } of every event loaded so far (selection survives page changes)
-  const eventInfoByUrl = useRef({});
+  // id -> { case, parent, children } of the selected events and their descendants, as read from the
+  // server right before the delete confirmation was opened
+  const deletionInfoById = useRef({});
   // Latest selection, read by async callbacks to detect changes made while they were running
   const selectedEventRef = useRef(selectedEvent);
   selectedEventRef.current = selectedEvent;
@@ -214,9 +216,6 @@ const ListEvent = ({ routeParams }) => {
     )
       .then((response) => {
         setEvents(response.data.results);
-        response.data.results.forEach((ev) => {
-          eventInfoByUrl.current[ev.url] = { case: ev.case, parent: ev.parent, children: ev.children || [] };
-        });
         setCountItems(response.data.count);
         setFilterDate(false);
         setDisabledPagination(false);
@@ -282,78 +281,47 @@ const ListEvent = ({ routeParams }) => {
     });
   };
 
-  // Deleting an event also deletes its merged children (backend cascade). Merges are flattened
-  // (a merged event can't be a parent), so `children` are all the descendants.
-  const getDeletionScope = () => {
-    const info = eventInfoByUrl.current;
-    // Compare by id: on network-admin routes `parent` is serialized with the regular event URL
-    const idOf = (url) => url?.split("/").filter(Boolean).pop();
-    const selected = new Set(selectedEvent.map(idOf));
-    // Skip selected events whose parent is also selected: the parent's cascade already deletes them
-    const isCoveredByParent = (url) => info[url]?.parent && selected.has(idOf(info[url].parent));
-    const toDelete = selectedEvent.filter((url) => !isCoveredByParent(url));
-    // url -> merged children deleted in cascade with it: `selected` ones (also chosen by the user, so they
-    // count as deleted selected events) and `merged` ones (not selected, reported as an extra deletion).
-    // Selected children are taken from both sides of the relation (the parent's `children` and the
-    // child's `parent`), so one stale side can't drop them from the count.
-    const cascadeByUrl = Object.fromEntries(
-      toDelete.map((url) => {
-        const id = idOf(url);
-        const childIds = new Set((info[url]?.children || []).map(idOf));
-        selectedEvent.forEach((s) => {
-          if (isCoveredByParent(s) && idOf(info[s].parent) === id) childIds.add(idOf(s));
-        });
-        const selectedChildren = [...childIds].filter((c) => selected.has(c)).length;
-        return [url, { selected: selectedChildren, merged: childIds.size - selectedChildren }];
-      })
-    );
-    const cascaded = Object.values(cascadeByUrl).reduce((n, c) => n + c.merged, 0);
-    const inCase = selectedEvent.filter((url) => info[url]?.case).length;
-    return { toDelete, cascadeByUrl, cascaded, inCase };
-  };
-
-  // Events can be merged after their page was loaded (e.g. auto-merge of new events), so refresh the
-  // relations of the selected events before computing what the deletion will affect. The confirmation
-  // only opens once every selected event was refreshed and the selection didn't change meanwhile;
-  // otherwise the warnings and the deletion would rely on stale relations.
+  // Events can be merged after their page was loaded (e.g. auto-merge of new events), and an event
+  // only lists its direct children, so the selected events and all their descendants are read again
+  // before computing what the deletion will affect. The confirmation only opens once that is done
+  // and the selection didn't change meanwhile; otherwise the warnings and the deletion would rely
+  // on stale relations.
   const openDeleteConfirm = () => {
     if (loadingDeleteScope) return;
     setLoadingDeleteScope(true);
     const refreshScope = () => {
-      const snapshot = selectedEventRef.current;
-      return Promise.allSettled(snapshot.map((url) => getEvent(url))).then((results) => {
+      // A copy: merge() shifts the selection array in place, which an alias would not notice
+      const snapshot = [...selectedEventRef.current];
+      return loadDeletionInfo(snapshot, getEvent).then(({ infoById, missing, error }) => {
         const current = selectedEventRef.current;
         if (current.length === 0) return;
         // Selection changed while refreshing: refresh again for the new selection
         if (current.length !== snapshot.length || current.some((url, i) => url !== snapshot[i])) {
           return refreshScope();
         }
-        // A 404 confirms the event is already gone (e.g. deleted from its row): drop it from the selection.
-        // Any other error leaves its relations unverified, so abort.
-        const isMissing = (r) => r.status === "rejected" && r.reason?.response?.status === 404;
-        if (results.some((r) => r.status === "rejected" && !isMissing(r))) {
+        // An event that could not be read leaves its relations unverified, so abort
+        if (error) {
           setAlert(t("ngen.delete.events.scope_error"), "error", "event");
           return;
         }
-        const missing = new Set(snapshot.filter((url, i) => isMissing(results[i])));
-        results.forEach((r, i) => {
-          if (r.status !== "fulfilled") return;
-          const ev = r.value.data;
-          eventInfoByUrl.current[snapshot[i]] = { case: ev.case, parent: ev.parent, children: ev.children || [] };
-        });
-        if (missing.size > 0) {
-          setSelectedEvent((prev) => prev.filter((url) => !missing.has(url)));
-          if (missing.size === snapshot.length) return;
+        // Only what was just read is kept: relations seen earlier may belong to events already deleted
+        deletionInfoById.current = infoById;
+        // A 404 confirms the event is already gone (e.g. deleted from its row): drop it from the selection
+        if (missing.length > 0) {
+          setSelectedEvent((prev) => prev.filter((url) => !missing.includes(url)));
+          if (missing.length === snapshot.length) return;
         }
         setShowDeleteModal(true);
       });
     };
-    refreshScope().finally(() => setLoadingDeleteScope(false));
+    refreshScope()
+      .catch(() => setAlert(t("ngen.delete.events.scope_error"), "error", "event"))
+      .finally(() => setLoadingDeleteScope(false));
   };
 
   const deleteWarnings = () => {
     if (!showDeleteModal) return [];
-    const { cascaded, inCase } = getDeletionScope();
+    const { cascaded, inCase } = getDeletionScope(selectedEvent, deletionInfoById.current);
     const warnings = [];
     if (cascaded > 0) warnings.push(t("ngen.delete.warning.events_merged", { count: cascaded }));
     if (inCase > 0) warnings.push(t("ngen.delete.warning.events_in_case", { count: inCase, total: selectedEvent.length }));
@@ -363,7 +331,7 @@ const ListEvent = ({ routeParams }) => {
   const deleteSelected = () => {
     if (deleting) return;
     setDeleting(true);
-    const { toDelete, cascadeByUrl } = getDeletionScope();
+    const { toDelete, cascadeByUrl } = getDeletionScope(selectedEvent, deletionInfoById.current);
     deleteEvents(toDelete, cascadeByUrl)
       .then(() => {
         setSelectedEvent([]);
