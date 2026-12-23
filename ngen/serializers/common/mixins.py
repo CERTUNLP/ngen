@@ -1,5 +1,7 @@
 from django.contrib.contenttypes.models import ContentType
+from django.utils.translation import gettext
 from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
 from ngen.serializers.common.fields import NewTagListSerializerField
 from taggit.serializers import TaggitSerializer
 
@@ -13,18 +15,30 @@ class AuditSerializerMixin(serializers.HyperlinkedModelSerializer):
 
 
 class EvidenceSerializerMixin(AuditSerializerMixin):
+    # The files sent as "evidence" with the object become its evidence. A
+    # serializer that must not take them (the network admin ones) says so,
+    # and a request that brings them anyway is refused instead of saved
+    # without them
+    accepts_evidence = True
+
+    def evidence_files(self):
+        files = self.context.get("request").FILES
+        evidence = files.getlist("evidence") if files else []
+        if evidence and not self.accepts_evidence:
+            raise PermissionDenied(gettext("Evidence cannot be added from here."))
+        return evidence
 
     def update(self, instance, validated_data):
-        files = self.context.get("request").FILES
+        files = self.evidence_files()
         if files:
-            validated_data["files"] = files.getlist("evidence")
+            validated_data["files"] = files
         event = super().update(instance, validated_data)
         return event
 
     def create(self, validated_data):
-        files = self.context.get("request").FILES
+        files = self.evidence_files()
         if files:
-            validated_data["files"] = files.getlist("evidence")
+            validated_data["files"] = files
         event = super().create(validated_data)
         return event
 

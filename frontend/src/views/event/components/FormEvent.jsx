@@ -678,11 +678,15 @@ const FormEvent = (props) => {
       {props.disableCardEvidence ? (
         ""
       ) : (
+        // A network admin reads the evidence: the api refuses theirs, so the
+        // card has no upload or delete controls for them
         <EvidenceCard
           evidences={props.evidence}
           setEvidences={props.setEvidence}
           setUpdateCase={props.setUpdateEvidence}
           updateCase={props.updateEvidence}
+          disableDragAndDrop={Boolean(props.asNetworkAdmin)}
+          disableDelete={Boolean(props.asNetworkAdmin)}
         />
       )}
 

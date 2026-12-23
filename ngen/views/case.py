@@ -29,10 +29,12 @@ class EvidenceViewSet(viewsets.ModelViewSet):
 
 class NetworkAdminEvidenceViewSet(EvidenceViewSet):
     permission_classes = [CustomMethodApiViewPermission]
+    # A network admin reads the evidence of their events and cases, and does
+    # not add or edit it: POST, PUT and PATCH are not listed, so they are
+    # refused whatever the permissions of the user
     required_permissions = {
         "GET": ["ngen.view_evidence_network_admin"],
         "HEAD": ["ngen.view_evidence_network_admin"],
-        "POST": ["ngen.add_evidence_network_admin"],
         "DELETE": ["ngen.delete_evidence_network_admin"],
     }
 

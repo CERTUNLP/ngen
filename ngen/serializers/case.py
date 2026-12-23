@@ -174,6 +174,8 @@ class NetworkAdminEventSerializer(EventSerializer):
     evidence = serializers.HyperlinkedRelatedField(
         many=True, read_only=True, view_name="networkadminevidence-detail"
     )
+    # A network admin reads the evidence, and does not add it
+    accepts_evidence = False
 
     class Meta(EventSerializer.Meta):
         fields = [
@@ -364,6 +366,8 @@ class NetworkAdminCaseSerializer(CaseSerializer):
     children = serializers.HyperlinkedRelatedField(
         many=True, read_only=True, view_name="networkadmincase-detail"
     )
+    # A network admin reads the evidence, and does not add it
+    accepts_evidence = False
 
     class Meta(CaseSerializer.Meta):
         fields = [

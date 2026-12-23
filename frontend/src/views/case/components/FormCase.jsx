@@ -787,7 +787,16 @@ const FormCase = (props) => {
       {props.disableEvidence ? (
         ""
       ) : (
-        <EvidenceCard evidences={evidences} setEvidences={setEvidences} setUpdateCase={props.setUpdateCase} updateCase={props.updateCase} />
+        // A network admin reads the evidence: the api refuses theirs, so the
+        // card has no upload or delete controls for them
+        <EvidenceCard
+          evidences={evidences}
+          setEvidences={setEvidences}
+          setUpdateCase={props.setUpdateCase}
+          updateCase={props.updateCase}
+          disableDragAndDrop={Boolean(props.asNetworkAdmin)}
+          disableDelete={Boolean(props.asNetworkAdmin)}
+        />
       )}
 
       {priority !== "" && lifecycle !== "" && tlp !== "" && state !== "" ? (
