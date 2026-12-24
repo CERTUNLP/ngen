@@ -742,6 +742,55 @@ class TestReachOfTheShippedGroups(APITestCase):
         )
         self.assertEqual(response.status_code, 400, response.data)
 
+    def test_the_shipped_groups_are_one_inside_the_other(self):
+        # What the reach between them rests on: were a group below given a
+        # permission the one above lacks, its members would fall out of reach
+        held = lambda name: set(Group.objects.get(name=name).permissions.all())
+        self.assertLess(held("Analist"), held("Administrator"))
+        self.assertLess(held("Incident Responder"), held("Analist"))
+        self.assertLess(held("Network Admin"), held("Analist"))
+
+    def test_a_staff_member_is_beyond_whoever_is_not_one(self):
+        # The staff flag is held or not as a permission is: an administrator
+        # who does not enter the admin site does not manage an analist who does
+        self.analist.is_staff = True
+        self.analist.save()
+        client = client_for(self.administrator)
+        page = f"/api/user/{self.analist.pk}/"
+        response = client.patch(page, {"password": "Another1!x"}, format="json")
+        self.assertEqual(response.status_code, 403, response.data)
+        self.assertEqual(client.delete(page).status_code, 403)
+        self.administrator.is_staff = True
+        self.administrator.save()
+        client = client_for(User.objects.get(pk=self.administrator.pk))
+        response = client.patch(page, {"password": "Another1!x"}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+
+    def test_a_new_user_is_given_only_what_its_maker_holds(self):
+        new = lambda username, permission: {
+            "username": username,
+            "email": f"{username}@ngen.test",
+            "password": "Secret1!x",
+            "priority": "http://testserver/api/administration/priority/1/",
+            "user_permissions": [f"http://testserver/api/permission/{permission.pk}/"],
+        }
+        response = client_for(self.analist).post(
+            "/api/user/", new("byanalist", self.lacked), format="json"
+        )
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(User.objects.filter(username="byanalist").exists())
+        response = client_for(self.administrator).post(
+            "/api/user/", new("byadministrator", self.lacked), format="json"
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        made = User.objects.get(username="byadministrator")
+        self.assertEqual(list(made.user_permissions.all()), [self.lacked])
+        # who is from then on beyond the analist
+        response = client_for(self.analist).patch(
+            f"/api/user/{made.pk}/", {"first_name": "x"}, format="json"
+        )
+        self.assertEqual(response.status_code, 403, response.data)
+
     def test_the_admin_site_goes_by_what_is_held_too(self):
         for user in (self.administrator, self.analist):
             user.is_staff = True
