@@ -94,6 +94,7 @@ describe("TableCase, the button that closes a case", () => {
   it("links every case to the views of the prefix it is given", async () => {
     permissions = ["view_case_network_admin"];
     await table([networkAdminCase], { basePath: "/networkadmin" });
-    expect(screen.getByRole("link").getAttribute("href")).toBe("/networkadmin/cases/view/7");
+    const views = screen.getAllByRole("link").map((link) => link.getAttribute("href"));
+    expect(views.filter((to) => to.includes("/cases/view/"))).toEqual(["/networkadmin/cases/view/7"]);
   });
 });

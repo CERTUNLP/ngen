@@ -8,6 +8,7 @@ from pathlib import Path
 
 from django.apps import apps
 from django.contrib.auth.models import Group, Permission
+from django.db import connection
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -20,6 +21,14 @@ PROFILE_PERMISSIONS = ("view_userprofile", "change_userprofile")
 migration = importlib.import_module(
     "ngen.migrations.0040_profile_permissions_for_shipped_groups"
 )
+
+
+def migrate():
+    """
+    What the migration runs, on the database of the test
+    """
+    with connection.schema_editor() as schema_editor:
+        migration.grant_profile_permissions(apps, schema_editor)
 
 
 def profile_permissions():
@@ -179,8 +188,8 @@ class ProfilePermissionsOfTheShippedGroupsTestCase(APITestCase):
         custom.permissions.add(other)
 
         # twice: the second time there is nothing left to do
-        migration.grant_profile_permissions(apps, None)
-        migration.grant_profile_permissions(apps, None)
+        migrate()
+        migrate()
 
         for name in SHIPPED_GROUPS:
             self.assertEqual(
@@ -196,6 +205,10 @@ class ProfilePermissionsOfTheShippedGroupsTestCase(APITestCase):
             list(custom.permissions.values_list("codename", flat=True)), ["view_case"]
         )
 
-    def test_the_migration_does_nothing_without_the_groups(self):
-        migration.grant_profile_permissions(apps, None)
+    def test_the_migration_creates_no_group(self):
+        """
+        On a new installation it runs before the fixture is loaded: the
+        groups are not there, and it is the fixture that brings them.
+        """
+        migrate()
         self.assertFalse(Group.objects.exists())

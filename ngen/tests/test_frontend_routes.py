@@ -31,7 +31,10 @@ def route_permissions():
 class FrontendRoutesPermissionsTestCase(TestCase):
     """
     A route guarded by a permission nobody can hold is a route for superusers
-    only, and nothing else tells: the guard just sends everybody away.
+    only, and nothing else tells: the guard just sends everybody away. The
+    routes name a permission by its codename alone, as the login tells them
+    to the frontend, so what is checked is that the codename exists; whether
+    it is the one the endpoint behind the route asks for is not.
     """
 
     def test_the_routes_are_read(self):

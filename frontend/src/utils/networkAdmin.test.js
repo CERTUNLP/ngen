@@ -3,10 +3,11 @@ import { closeCasePermission, dashboardBasePath } from "./networkAdmin";
 
 let user;
 
-// What utils/permissions answers for the user of the store
-vi.mock("utils/permissions", () => ({
-  currentUserHasPermissions: (required) => user.is_superuser || required.every((p) => user.permissions.includes(p)),
-  userIsStaff: () => user.is_staff
+// utils/permissions is the real one, reading the user of the store
+vi.mock("../store", () => ({
+  default: {
+    getState: () => ({ account: { user } })
+  }
 }));
 
 const as = ({ permissions = [], is_staff = false, is_superuser = false }) => {

@@ -16,20 +16,19 @@ def grant_profile_permissions(apps, schema_editor):
     nothing. On a new installation the groups do not exist yet and there is
     nothing to do.
     """
+    using = schema_editor.connection.alias
     Group = apps.get_model("auth", "Group")
     Permission = apps.get_model("auth", "Permission")
 
     permissions = list(
-        Permission.objects.filter(
+        Permission.objects.using(using).filter(
             content_type__app_label="ngen",
             content_type__model="custompermissionsupport",
             codename__in=PROFILE_PERMISSIONS,
         )
     )
-    if not permissions:
-        return
 
-    for group in Group.objects.filter(name__in=SHIPPED_GROUPS):
+    for group in Group.objects.using(using).filter(name__in=SHIPPED_GROUPS):
         group.permissions.add(*permissions)
 
 

@@ -50,23 +50,38 @@ const hrefs = async (props) => {
     </MemoryRouter>
   );
   await waitFor(() => expect(screen.getAllByRole("link").length).toBeGreaterThan(0));
-  return screen.getAllByRole("link").map((link) => link.getAttribute("href"));
+  // whatever else the row links to, and wherever its columns are
+  const href = (view) =>
+    screen
+      .getAllByRole("link")
+      .map((link) => link.getAttribute("href"))
+      .filter((to) => to.includes(view));
+  return { event: href("/events/view/"), case: href("/cases/view/") };
 };
 
 describe("TableEvents, the links of a row", () => {
   afterEach(cleanup);
 
   it("go to the analyst views without a prefix", async () => {
-    expect(await hrefs({})).toEqual(["/cases/view/7", "/events/view/12"]);
+    expect(await hrefs({})).toEqual({ event: ["/events/view/12"], case: ["/cases/view/7"] });
   });
 
   it("go to the views of the prefix, the case included", async () => {
-    expect(await hrefs({ basePath: "/networkadmin" })).toEqual(["/networkadmin/cases/view/7", "/networkadmin/events/view/12"]);
+    expect(await hrefs({ basePath: "/networkadmin" })).toEqual({
+      event: ["/networkadmin/events/view/12"],
+      case: ["/networkadmin/cases/view/7"]
+    });
   });
 
   it("take the prefix of the case on its own", async () => {
-    expect(await hrefs({ basePath: "/networkadmin", casesBasePath: "" })).toEqual(["/cases/view/7", "/networkadmin/events/view/12"]);
+    expect(await hrefs({ basePath: "/networkadmin", casesBasePath: "" })).toEqual({
+      event: ["/networkadmin/events/view/12"],
+      case: ["/cases/view/7"]
+    });
     cleanup();
-    expect(await hrefs({ basePath: "", casesBasePath: "/networkadmin" })).toEqual(["/networkadmin/cases/view/7", "/events/view/12"]);
+    expect(await hrefs({ basePath: "", casesBasePath: "/networkadmin" })).toEqual({
+      event: ["/events/view/12"],
+      case: ["/networkadmin/cases/view/7"]
+    });
   });
 });
