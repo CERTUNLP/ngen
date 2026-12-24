@@ -72,6 +72,15 @@ class EmailMessage(AuditModelMixin):
             "thread of the message it reports on, but never replied to."
         ),
     )
+    pending_bounce_note = models.TextField(
+        null=True,
+        blank=True,
+        editable=False,
+        help_text=(
+            "On a bounce: the failure still to be noted on the message it "
+            "reports on (its last_error). Emptied once noted."
+        ),
+    )
 
     class Meta:
         db_table = "email_message"
@@ -81,6 +90,14 @@ class EmailMessage(AuditModelMixin):
             # poll. A hash index serves those equality lookups and, unlike a
             # btree, has no per-row size limit for the 998-char column.
             HashIndex(fields=["message_id"], name="email_message_msgid_hash"),
+            # retrieve_emails looks for bounces with a note still to be written
+            # on every poll; there are normally none, so keep that lookup off
+            # the table.
+            models.Index(
+                fields=["id"],
+                name="email_message_pending_note",
+                condition=models.Q(pending_bounce_note__isnull=False),
+            ),
         ]
 
     @classmethod
