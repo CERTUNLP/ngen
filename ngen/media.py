@@ -4,7 +4,11 @@ Access to the files under MEDIA_ROOT.
 Nothing there is served by the web server any more: the files are the
 evidence of the events and cases and the attachments of the emails, and
 only the users who may read the object they belong to may download them.
-The exception is the team logo under the config folder, which is public.
+The exception is the config folder, which is public: it holds the team logo
+and nothing else is written there. Only the logo upload and the TEAM_LOGO
+setting write to it, both for whoever administers the configuration; the
+evidence is stored under evidence/ and the attachments under their own
+folder, by paths the application builds, never the client.
 
 The frontend reaches a file through a plain link, without the token it
 sends on the API calls, so the links the API hands out carry a signature
@@ -92,7 +96,18 @@ class MediaFile:
 
     @property
     def is_public(self):
-        return self.name.startswith(PUBLIC_PREFIX)
+        """
+        A file of the public folder, and really in it: a link left there is
+        not followed out of the folder, or it would hand out to anyone the
+        evidence it points to
+        """
+        if not self.name.startswith(PUBLIC_PREFIX):
+            return False
+        path = self.path
+        if path is None:
+            return False
+        folder = os.path.realpath(os.path.join(settings.MEDIA_ROOT, PUBLIC_PREFIX))
+        return os.path.realpath(path).startswith(folder + os.sep)
 
     @property
     def is_image(self):

@@ -58,6 +58,8 @@ http {
             internal;
             alias /app/mediafiles/;
             add_header X-Content-Type-Options nosniff always;
+            # nginx drops the policy the api sets when it follows the redirect
+            add_header Content-Security-Policy "default-src 'none'; frame-ancestors 'none'; sandbox" always;
         }
     }
 }
