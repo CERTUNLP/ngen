@@ -10,14 +10,26 @@ const getEvidence = (url) => {
 };
 // The file of an evidence, as a blob. The evidence is asked for first: that
 // is an ordinary call, which renews the session if it has to and brings a
-// link signed just now; the file is then fetched with it. Failures are left
-// to the caller to tell
-const downloadEvidence = (evidenceUrl) => {
-  return apiInstance.get(evidenceUrl, { avoidRaise: true }).then((evidence) => {
-    return apiInstance.get(evidence.data.file, { responseType: "blob", avoidRaise: true }).then((file) => {
-      return { evidence: evidence.data, blob: file.data };
+// link signed just now. When it is refused (a network admin reads the
+// evidence of their networks through another endpoint) the link already
+// known is used: the api then goes by the credentials sent with the request.
+// Failures are left to the caller to tell
+const downloadEvidence = (known) => {
+  return apiInstance
+    .get(known.url, { avoidRaise: true })
+    .then(
+      (response) => response.data,
+      () => known
+    )
+    .then((evidence) => {
+      const link = evidence?.file || known.file;
+      if (!link) {
+        return Promise.reject(new Error("The evidence has no file"));
+      }
+      return apiInstance.get(link, { responseType: "blob", avoidRaise: true }).then((file) => {
+        return { evidence: { ...known, ...evidence, file: link }, blob: file.data };
+      });
     });
-  });
 };
 const patchEvidence = (url, evidence) => {
   return apiInstance.patch(url, {

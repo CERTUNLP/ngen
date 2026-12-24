@@ -4,9 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ViewFiles from "./ViewFiles";
 
 /**
- * The card downloads an evidence file with the credentials of the session
- * and saves it from the page itself: no tab is opened, so a popup blocker
- * has nothing to stop, and a refusal of the api does not replace the page.
+ * The card fetches an evidence file and saves it from the page itself: no
+ * tab is opened, so a popup blocker has nothing to stop, and a refusal of
+ * the api does not replace the page.
  */
 
 const downloadEvidence = vi.fn();
@@ -35,13 +35,16 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 describe("ViewFiles", () => {
   let saved;
   let open;
+  let objectUrls;
 
   beforeEach(() => {
     saved = [];
     downloadEvidence.mockReset();
     setAlert.mockReset();
     // jsdom has no object urls
-    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: vi.fn(() => "blob:ngen/1"), revokeObjectURL: vi.fn() }));
+    objectUrls = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+    URL.createObjectURL = vi.fn(() => "blob:ngen/1");
+    URL.revokeObjectURL = vi.fn();
     // the link the card follows to hand the file to the browser
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function () {
       saved.push({ href: this.href, download: this.download, target: this.target });
@@ -54,9 +57,8 @@ describe("ViewFiles", () => {
     cleanup();
     vi.useRealTimers();
     vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-    delete URL.createObjectURL;
-    delete URL.revokeObjectURL;
+    URL.createObjectURL = objectUrls.create;
+    URL.revokeObjectURL = objectUrls.revoke;
   });
 
   const click = (text) => {
@@ -65,14 +67,14 @@ describe("ViewFiles", () => {
     return event;
   };
 
-  it("fetches the file with the session and saves it under its own name", async () => {
+  it("fetches the file and saves it under its own name", async () => {
     const blob = new Blob(["content"]);
     downloadEvidence.mockResolvedValue({ evidence, blob });
     render(<ViewFiles file={evidence} index={0} disableDelete />);
     const event = click(/own.txt/);
     await flush();
     expect(event.defaultPrevented).toBe(true);
-    expect(downloadEvidence).toHaveBeenCalledWith(evidence.url);
+    expect(downloadEvidence).toHaveBeenCalledWith(evidence);
     expect(URL.createObjectURL).toHaveBeenCalledWith(blob);
     expect(saved).toEqual([{ href: "blob:ngen/1", download: "own.txt", target: "" }]);
     expect(setAlert).not.toHaveBeenCalled();
@@ -100,6 +102,11 @@ describe("ViewFiles", () => {
       [{ original_filename: "evidence/Event/1/abc.txt" }, "abc.txt"],
       [{ original_filename: "..\\..\\own.txt" }, "own.txt"],
       [{ original_filename: "" }, "abc.txt"],
+      [{ original_filename: ".." }, "abc.txt"],
+      [{ original_filename: "  " }, "abc.txt"],
+      [{ original_filename: "folder/" }, "abc.txt"],
+      [{ original_filename: null, file: "http://ngen.test/api/media/evidence/a%2Fb.txt?sig=x" }, "b.txt"],
+      [{ original_filename: null, file: "http://ngen.test/api/media/evidence/100%.txt?sig=x" }, "100%.txt"],
       [{ original_filename: null, file: "http://ngen.test/api/media/evidence/Event/1/informe%20final.pdf?sig=x" }, "informe final.pdf"],
       [{ original_filename: null, file: null }, "evidence"]
     ];
@@ -138,6 +145,26 @@ describe("ViewFiles", () => {
     click(/own.txt/);
     await flush();
     expect(saved).toHaveLength(1);
+  });
+
+  it("shows that a download is on its way", async () => {
+    let answer;
+    downloadEvidence.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      })
+    );
+    const { container } = render(<ViewFiles file={evidence} index={0} disableDelete />);
+    const link = screen.getByText(/own.txt/).closest("a");
+    expect(container.querySelector(".fa-spinner")).toBeNull();
+    click(/own.txt/);
+    await flush();
+    expect(container.querySelector(".fa-spinner")).not.toBeNull();
+    expect(link.getAttribute("aria-busy")).toBe("true");
+    answer({ evidence, blob: new Blob(["content"]) });
+    await flush();
+    expect(container.querySelector(".fa-spinner")).toBeNull();
+    expect(link.getAttribute("aria-busy")).toBe("false");
   });
 
   it("asks once while a download is on its way", async () => {

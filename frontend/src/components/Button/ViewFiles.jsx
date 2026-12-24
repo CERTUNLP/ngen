@@ -59,18 +59,20 @@ const ViewFiles = (props) => {
     }
   };
 
-  // The name the file is saved under: the one it was uploaded with, without
-  // any folder, or the one it has in the link
+  // The name the file is saved under: the one it was uploaded with, or the
+  // one it has in the link, always without any folder
   const filenameOf = (evidence) => {
-    const fromLink = (evidence.file || "").split("?")[0];
-    const last = (value) => (value || "").split(/[\\/]/).pop();
-    let stored = last(fromLink);
+    const plain = (value) => {
+      const name = (value || "").split(/[\\/]/).pop().trim();
+      return name === "." || name === ".." ? "" : name;
+    };
+    let stored = (evidence.file || "").split("?")[0];
     try {
       stored = decodeURIComponent(stored);
     } catch {
       // kept as it came
     }
-    return last(evidence.original_filename) || stored || "evidence";
+    return plain(evidence.original_filename) || plain(stored) || "evidence";
   };
 
   // Hands the browser a file it already has: a download of the page itself,
@@ -87,9 +89,9 @@ const ViewFiles = (props) => {
     setTimeout(() => URL.revokeObjectURL(href), 40000);
   };
 
-  // The file is fetched with the credentials of the session and then saved:
-  // no tab is opened, so a popup blocker has nothing to stop, and if the api
-  // refuses or fails the page stays where it is and says so
+  // The file is fetched by the page and then saved: no tab is opened, so a
+  // popup blocker has nothing to stop, and if the api refuses or fails the
+  // page stays where it is and says so
   const openFile = (event) => {
     event.preventDefault();
     const file = props.file;
@@ -97,7 +99,7 @@ const ViewFiles = (props) => {
       return;
     }
     setDownloading(true);
-    downloadEvidence(file.url)
+    downloadEvidence(file)
       .then(({ evidence, blob }) => {
         save(blob, filenameOf(evidence));
       })
