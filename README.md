@@ -101,5 +101,16 @@ Important environment variables:
 - VITE_APP_API_PORT: The port of the API Django site. Keep empty to use the same port as the frontend.
 - VITE_APP_API_PATH: The path of the API Django site. Default is `/api`.
 
+- Evidence and email attachments are served by the API (`/api/media/`) to whoever may read them, or through a signed link that expires. This needs the nginx of the frontend image of the same release: the previous one served `/api/media/` directly from disk, to anyone, and would keep doing so in front of a newer API. Upgrade both images together.
+- NGEN_MEDIA_URL_MAX_AGE: Seconds a download link of an evidence file stays valid. Default is 3600 (one hour).
+- The evidence and attachment files live in the `django_mediafiles` volume that `docker-compose.override.yml` mounts on the API, the workers and nginx. An installation that ran without the override (or from before it, June 2026) kept them in `docker/data_media`; copy them into the volume once, with the stack up: `docker compose cp data_media/. ngen-django:/code/mediafiles/`.
+- NGEN_NUM_PROXIES: How many reverse proxies stand between the clients and the API, each appending the address it got the request from to `X-Forwarded-For`. The request limits of whoever sends no credentials (login, registration, SSO, signed download links) are counted by client address, and that address is read this many hops from the end of the header, so this has to match the installation:
+  - `1` (default): only the nginx of the `ngen-frontend` image, as in an installation made with the compose files of the project.
+  - `2` or more: there is something else in front of that nginx (a TLS terminator, a load balancer, a WAF, a CDN). Count every proxy that appends to the header.
+  - `0`: the API is reached directly, with no proxy (the development stack); the header is ignored.
+
+  If the value is **lower** than the real number of proxies, every client is counted as the address of the proxy in front: all users share one limit, so logins and downloads are refused (HTTP 429) much sooner than they should, but nobody escapes the limits. If it is **higher**, the address is read from the part of the header the client itself writes: a client gets a fresh limit on every request by changing the header, and the limits stop limiting. When in doubt prefer the lower value. To check it, look at the `X-Forwarded-For` that reaches the API for a request of yours: your address has to be the entry this many places from the end.
+- NGEN_MEDIA_X_ACCEL_REDIRECT: Let nginx send the evidence and email attachment files (X-Accel-Redirect) after the API has checked the request, instead of streaming them through Django. Needs the nginx configuration of the frontend image of the same release, and nginx has to see the media files the API writes: the same volume mounted on both, as `docker-compose.override.yml` does. Default is False. Leave it off when the frontend is served from another origin than the API: nginx does not carry the CORS headers of the API over to the file it sends, and the frontend, which fetches the file with the session, would be refused it by the browser.
+
 - EMAIL_HOST: The host to use for sending email.
 - EMAIL_PORT: The port to use for the SMTP server. 
