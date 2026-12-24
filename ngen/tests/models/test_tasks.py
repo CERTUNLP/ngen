@@ -24,6 +24,12 @@ from ngen.models import (
 )
 from ngen.models.email_message import EmailMessage
 from ngen.tests.test_helpers import use_test_email_env
+from ngen.tests.mailer.test_email_client import (
+    FakeImboxMessage,
+    RETURNED_MESSAGE,
+    _client,
+    _dsn,
+)
 
 CELERY_EAGER = override_settings(CELERY_TASK_ALWAYS_EAGER=True)
 
@@ -551,6 +557,491 @@ class TestRetrieveEmails(TasksTestCase):
 
         stored = EmailMessage.objects.get(message_id="<err@x>")
         self.assertEqual(stored.last_error, "boom")
+        instance.mark_emails_as_read.assert_called_once_with(unread)
+
+    SENDER = [{"name": "username", "email": "test@ngen.com"}]  # use_test_email_env
+
+    def _bounce(self, original_id, failures, message_id="<bounce@mta>"):
+        bounce = EmailMessage(
+            root_message_id=message_id, message_id=message_id,
+            subject="Undelivered Mail Returned to Sender",
+            senders=[{"name": "", "email": "MAILER-DAEMON@mta"}],
+            recipients=[{"name": "", "email": "incidentes@x"}],
+            body="b", status="sent", is_bounce=True,
+        )
+        bounce._bounced_message_id = original_id
+        bounce._bounce_failures = [
+            {"recipient": r, "detail": d} for r, d in (f.split(": ", 1) for f in failures)
+        ]
+        return bounce
+
+    def _report(self, message_id="<report@x>", to=("a@fac1", "b@fac1"), **fields):
+        return EmailMessage.objects.create(
+            root_message_id=fields.pop("root_message_id", message_id),
+            message_id=message_id,
+            subject="[CERTUNLP] Case ID: 1",
+            senders=fields.pop("senders", self.SENDER),
+            recipients=[{"name": "", "email": e} for e in to],
+            body="report", status="sent", **fields,
+        )
+
+    def _fetch(self, mock_client, *bounces):
+        instance = mock_client.return_value
+        unread = [(str(i), MagicMock()) for i, _ in enumerate(bounces)]
+        instance.fetch_unread_emails.return_value = unread
+        instance.map_emails.return_value = list(bounces)
+        tasks.retrieve_emails()
+        return instance, unread
+
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    def test_bounce_is_threaded_under_the_returned_message(self, mock_client):
+        """
+        A bounce lands in the conversation of the message it reports on (and so
+        in its case), and the failure is noted on that message without changing
+        its status.
+        """
+        original = self._report(
+            root_message_id="<case-root@x>",
+            parent_message_id="<prev@x>",
+            references=["<case-root@x>", "<prev@x>"],
+            to=("soporte@fac.example.org",),
+        )
+        failure = "soporte@fac.example.org: 5.7.1 smtp; 554 5.7.1 clamav: virus found"
+
+        instance, unread = self._fetch(mock_client, self._bounce("<report@x>", [failure]))
+
+        bounce = EmailMessage.objects.get(message_id="<bounce@mta>")
+        self.assertTrue(bounce.is_bounce)
+        self.assertEqual(bounce.root_message_id, "<case-root@x>")
+        self.assertEqual(bounce.parent_message_id, "<report@x>")
+        self.assertEqual(bounce.references, ["<case-root@x>", "<prev@x>", "<report@x>"])
+        self.assertIn(bounce, EmailMessage.get_message_thread_by("<case-root@x>"))
+
+        original.refresh_from_db()
+        self.assertEqual(original.status, "sent")
+        self.assertEqual(original.last_error, "Bounce <bounce@mta>: " + failure)
+        instance.mark_emails_as_read.assert_called_once_with(unread)
+
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    def test_bounce_of_a_first_report_starts_from_its_root(self, mock_client):
+        """The first report of a case is its own root and has no References."""
+        self._report(references=[])
+
+        self._fetch(mock_client, self._bounce("<report@x>", []))
+
+        bounce = EmailMessage.objects.get(message_id="<bounce@mta>")
+        self.assertEqual(bounce.root_message_id, "<report@x>")
+        self.assertEqual(bounce.parent_message_id, "<report@x>")
+        self.assertEqual(bounce.references, ["<report@x>"])
+        # a delay notice (no failed recipient) leaves no error on the original
+        self.assertIsNone(EmailMessage.objects.get(message_id="<report@x>").last_error)
+
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    def test_bounce_of_an_unknown_message_is_stored_as_is(self, mock_client):
+        self._fetch(mock_client, self._bounce("<not-ours@x>", ["a@b: 5.1.1"]))
+
+        bounce = EmailMessage.objects.get(message_id="<bounce@mta>")
+        self.assertEqual(bounce.root_message_id, "<bounce@mta>")
+        self.assertIsNone(bounce.parent_message_id)
+
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    def test_forged_failures_are_not_noted(self, mock_client):
+        """
+        Anyone can send something shaped like a bounce: a failure is noted only
+        for a message ngen sent and for a recipient it was sent to. The bounce
+        still joins the thread, like any other reply would.
+        """
+        self._report(to=("a@fac1",))
+        self._report(
+            message_id="<inbound@x>",
+            senders=[{"name": "", "email": "admin@fac1"}],
+            to=("test@ngen.com",),
+        )
+
+        self._fetch(
+            mock_client,
+            self._bounce("<report@x>", ["stranger@evil: 5.1.1 user unknown"], "<b1@mta>"),
+            self._bounce("<inbound@x>", ["test@ngen.com: 5.1.1 user unknown"], "<b2@mta>"),
+        )
+
+        self.assertIsNone(EmailMessage.objects.get(message_id="<report@x>").last_error)
+        self.assertIsNone(EmailMessage.objects.get(message_id="<inbound@x>").last_error)
+        self.assertEqual(
+            EmailMessage.objects.get(message_id="<b1@mta>").parent_message_id, "<report@x>"
+        )
+
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    def test_several_bounces_of_one_message_are_all_kept(self, mock_client):
+        """
+        A report to several recipients can come back in several bounces, in the
+        same fetch or in later ones: every failure stays on the original, none
+        overwrites another, and a very long one cannot push the rest out.
+        """
+        self._report(to=("a@fac1", "B@FAC1", "c@fac2", "d@fac3"))
+        self._fetch(
+            mock_client,
+            self._bounce("<report@x>", ["a@fac1: 5.7.1 virus found", "b@fac1: 5.1.1 unknown user"],
+                         "<b1@mta>"),
+            self._bounce("<report@x>", ["c@fac2: 5.2.2 " + "x" * 5000], "<b2@mta>"),
+        )
+        self._fetch(mock_client, self._bounce("<report@x>", ["d@fac3: 5.7.515 access denied"], "<b3@mta>"))
+
+        notes = EmailMessage.objects.get(message_id="<report@x>").last_error.split("\n")
+        self.assertEqual(len(notes), 3)
+        self.assertEqual(notes[0], "Bounce <b1@mta>: a@fac1: 5.7.1 virus found; b@fac1: 5.1.1 unknown user")
+        self.assertTrue(notes[1].startswith("Bounce <b2@mta>: c@fac2"))
+        self.assertEqual(len(notes[1]), tasks.BOUNCE_NOTE_MAX)
+        self.assertEqual(notes[2], "Bounce <b3@mta>: d@fac3: 5.7.515 access denied")
+
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    @patch("ngen.tasks.BOUNCE_NOTES_PER_MESSAGE", 2)
+    def test_bounce_notes_per_message_are_bounded(self, mock_client):
+        self._report(to=("a@fac1",), last_error="earlier send error")
+        self._fetch(
+            mock_client,
+            *[self._bounce("<report@x>", ["a@fac1: 5.1.1"], f"<b{i}@mta>") for i in range(4)],
+        )
+
+        notes = EmailMessage.objects.get(message_id="<report@x>").last_error.split("\n")
+        self.assertEqual(notes, ["earlier send error", "Bounce <b0@mta>: a@fac1: 5.1.1",
+                                 "Bounce <b1@mta>: a@fac1: 5.1.1"])
+        # the bounces themselves are all stored and threaded
+        self.assertEqual(EmailMessage.objects.filter(parent_message_id="<report@x>").count(), 4)
+        # the notes over the limit are dropped, not retried on every run
+        self.assertFalse(EmailMessage.objects.filter(pending_bounce_note__isnull=False).exists())
+
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    def test_note_is_appended_to_the_current_value(self, mock_client):
+        """
+        The original is re-read under lock before appending: a value written
+        meanwhile by another task is kept, not overwritten with a stale copy.
+        """
+        original = self._report(to=("a@fac1",))
+        real_thread = tasks._thread_bounces
+
+        def thread_then_concurrent_write(messages):
+            threaded = real_thread(messages)
+            EmailMessage.objects.filter(pk=original.pk).update(last_error="written meanwhile")
+            return threaded
+
+        with patch("ngen.tasks._thread_bounces", side_effect=thread_then_concurrent_write):
+            self._fetch(mock_client, self._bounce("<report@x>", ["a@fac1: 5.1.1"]))
+
+        original.refresh_from_db()
+        self.assertEqual(original.last_error, "written meanwhile\nBounce <bounce@mta>: a@fac1: 5.1.1")
+
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    def test_duplicate_bounce_is_stored_and_noted_once(self, mock_client):
+        self._report(to=("a@fac1",))
+        mock_client.return_value.map_emails.side_effect = lambda _: [
+            self._bounce("<report@x>", ["a@fac1: 5.1.1"])
+        ]
+        mock_client.return_value.fetch_unread_emails.return_value = [("1", MagicMock())]
+
+        tasks.retrieve_emails()
+        tasks.retrieve_emails()  # same bounce fetched again: de-duplicated
+
+        original = EmailMessage.objects.get(message_id="<report@x>")
+        self.assertEqual(original.last_error.count("<bounce@mta>"), 1)
+        self.assertEqual(EmailMessage.objects.filter(message_id="<bounce@mta>").count(), 1)
+
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    def test_threaded_bounce_kept_as_placeholder_stays_in_the_thread(self, mock_client):
+        """If the database rejects the bounce row, its error record keeps the thread."""
+        self._report(root_message_id="<case-root@x>", to=("a@fac1",))
+        bounce = self._bounce("<report@x>", ["a@fac1: 5.1.1"])
+        bounce.subject = "s" * 300  # varchar(255) overflow -> DataError on insert
+
+        self._fetch(mock_client, bounce)
+
+        stored = EmailMessage.objects.get(message_id="<bounce@mta>")
+        self.assertEqual(stored.root_message_id, "<case-root@x>")
+        self.assertEqual(stored.parent_message_id, "<report@x>")
+        self.assertTrue(stored.is_bounce)  # still never replied to
+        self.assertTrue(stored.last_error)
+        # and its failure is still noted on the report
+        self.assertIsNone(stored.pending_bounce_note)
+        self.assertEqual(
+            EmailMessage.objects.get(message_id="<report@x>").last_error,
+            "Bounce <bounce@mta>: a@fac1: 5.1.1",
+        )
+
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    def test_failure_at_a_forwarding_alias_is_noted(self, mock_client):
+        """We sent to an alias that forwarded elsewhere; the DSN names both."""
+        self._report(to=("soporte@fac1",))
+        bounce = self._bounce("<report@x>", [])
+        bounce._bounce_failures = [
+            {"recipient": "juan@gmail.example", "original_recipient": "soporte@fac1", "detail": "5.1.1"}
+        ]
+
+        self._fetch(mock_client, bounce)
+
+        self.assertEqual(
+            EmailMessage.objects.get(message_id="<report@x>").last_error,
+            "Bounce <bounce@mta>: soporte@fac1 (-> juan@gmail.example): 5.1.1",
+        )
+
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    def test_note_goes_to_the_copy_ngen_sent(self, mock_client):
+        """
+        Before inbound de-duplication a sent message could be stored twice (the
+        copy that came back through the alias): the note goes to ngen's copy.
+        """
+        echo = self._report(senders=[{"name": "", "email": "incidentes@x"}], to=("a@fac1",))
+        sent = self._report(to=("a@fac1",))
+        self.assertLess(echo.created, sent.created)
+
+        self._fetch(mock_client, self._bounce("<report@x>", ["a@fac1: 5.1.1"]))
+
+        echo.refresh_from_db()
+        sent.refresh_from_db()
+        self.assertIsNone(echo.last_error)
+        self.assertEqual(sent.last_error, "Bounce <bounce@mta>: a@fac1: 5.1.1")
+
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    def test_original_deleted_meanwhile_does_not_fail_the_run(self, mock_client):
+        original = self._report(to=("a@fac1",))
+        real_thread = tasks._thread_bounces
+
+        def thread_then_delete(messages):
+            threaded = real_thread(messages)
+            EmailMessage.objects.filter(pk=original.pk).delete()
+            return threaded
+
+        with patch("ngen.tasks._thread_bounces", side_effect=thread_then_delete):
+            instance, unread = self._fetch(mock_client, self._bounce("<report@x>", ["a@fac1: 5.1.1"]))
+
+        bounce = EmailMessage.objects.get(message_id="<bounce@mta>")
+        self.assertIsNone(bounce.pending_bounce_note)  # nothing left to retry
+        instance.mark_emails_as_read.assert_called_once_with(unread)
+
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    def test_failure_of_a_bcc_recipient_is_noted(self, mock_client):
+        """Reports go out with their recipients in Bcc: those count as sent to."""
+        self._report(
+            to=("visible@fac1",),
+            bcc_recipients=[{"name": "", "email": "Hidden@Fac2"}],
+        )
+
+        self._fetch(
+            mock_client,
+            self._bounce("<report@x>", ["hidden@fac2: 5.1.1 user unknown", "other@fac3: 5.1.1"]),
+        )
+
+        self.assertEqual(
+            EmailMessage.objects.get(message_id="<report@x>").last_error,
+            "Bounce <bounce@mta>: hidden@fac2: 5.1.1 user unknown",
+        )
+
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    def test_original_deleted_while_noting_drops_the_note(self, mock_client):
+        """Deleted between looking the original up and locking it."""
+        original = self._report(to=("a@fac1",))
+        real_originals = tasks._bounced_originals
+        calls = []
+
+        def originals_then_delete(message_ids):
+            found = real_originals(message_ids)
+            calls.append(1)
+            if len(calls) == 2:  # the lookup of _record_bounce_errors
+                EmailMessage.objects.filter(pk=original.pk).delete()
+            return found
+
+        with patch("ngen.tasks._bounced_originals", side_effect=originals_then_delete):
+            instance, unread = self._fetch(mock_client, self._bounce("<report@x>", ["a@fac1: 5.1.1"]))
+
+        self.assertEqual(len(calls), 2)
+        self.assertIsNone(EmailMessage.objects.get(message_id="<bounce@mta>").pending_bounce_note)
+        instance.mark_emails_as_read.assert_called_once_with(unread)
+
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    def test_note_written_back_by_a_stale_save_is_not_appended_twice(self, mock_client):
+        self._report(to=("a@fac1",))
+        self._fetch(mock_client, self._bounce("<report@x>", ["a@fac1: 5.1.1"]))
+        note = "Bounce <bounce@mta>: a@fac1: 5.1.1"
+        # e.g. an api PATCH that loaded the bounce before its note was moved
+        EmailMessage.objects.filter(message_id="<bounce@mta>").update(pending_bounce_note=note)
+
+        self._fetch(mock_client)
+
+        self.assertEqual(EmailMessage.objects.get(message_id="<report@x>").last_error, note)
+        self.assertIsNone(EmailMessage.objects.get(message_id="<bounce@mta>").pending_bounce_note)
+
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    def test_pending_note_is_written_with_the_mail_server_down(self, mock_client):
+        self._report(to=("a@fac1",))
+        with self._failing_note_save():
+            self._fetch(mock_client, self._bounce("<report@x>", ["a@fac1: 5.1.1"]))
+
+        mock_client.side_effect = ConnectionRefusedError()
+        result = tasks.retrieve_emails()
+
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(
+            EmailMessage.objects.get(message_id="<report@x>").last_error,
+            "Bounce <bounce@mta>: a@fac1: 5.1.1",
+        )
+
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    def test_failure_reading_the_pending_notes_does_not_fail_the_run(self, mock_client):
+        mock_client.return_value.fetch_unread_emails.return_value = []
+        with patch("ngen.tasks._bounced_originals", side_effect=DatabaseError("gone")) as lookup:
+            result = tasks.retrieve_emails()
+        lookup.assert_called_once()
+        self.assertEqual(result["status"], "success")
+
+    def _failing_note_save(self):
+        """EmailMessage.save that fails, as the database would, when a note is written."""
+        real_save = EmailMessage.save
+
+        def save(message, *args, **kwargs):
+            if set(kwargs.get("update_fields") or ()) == {"last_error"}:
+                raise DatabaseError("deadlock detected")
+            return real_save(message, *args, **kwargs)
+
+        return patch.object(EmailMessage, "save", autospec=True, side_effect=save)
+
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    def test_note_that_could_not_be_written_is_retried_by_the_next_run(self, mock_client):
+        """
+        A database error while noting the failure must not lose it: the bounce
+        is stored and marked read (it is never fetched again), so the note
+        stays pending on it and a later run writes it, once.
+        """
+        self._report(to=("a@fac1",))
+
+        with self._failing_note_save():
+            instance, unread = self._fetch(mock_client, self._bounce("<report@x>", ["a@fac1: 5.1.1"]))
+
+        note = "Bounce <bounce@mta>: a@fac1: 5.1.1"
+        instance.mark_emails_as_read.assert_called_once_with(unread)
+        self.assertIsNone(EmailMessage.objects.get(message_id="<report@x>").last_error)
+        bounce = EmailMessage.objects.get(message_id="<bounce@mta>")
+        self.assertEqual(bounce.parent_message_id, "<report@x>")
+        self.assertEqual(bounce.pending_bounce_note, note)
+
+        # still failing: still pending
+        with self._failing_note_save():
+            self._fetch(mock_client)
+        self.assertEqual(
+            EmailMessage.objects.get(message_id="<bounce@mta>").pending_bounce_note, note
+        )
+
+        # next runs, with no new mail and with the same bounce fetched again
+        self._fetch(mock_client)
+        self._fetch(mock_client)
+        self._fetch(mock_client, self._bounce("<report@x>", ["a@fac1: 5.1.1"]))
+
+        self.assertEqual(EmailMessage.objects.get(message_id="<report@x>").last_error, note)
+        self.assertIsNone(EmailMessage.objects.get(message_id="<bounce@mta>").pending_bounce_note)
+        self.assertEqual(EmailMessage.objects.filter(message_id="<bounce@mta>").count(), 1)
+
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    def test_one_note_that_fails_does_not_hold_back_the_others(self, mock_client):
+        self._report(to=("a@fac1",))
+        other = self._report(message_id="<other@x>", to=("b@fac1",))
+        real_save = EmailMessage.save
+
+        def save(message, *args, **kwargs):
+            if set(kwargs.get("update_fields") or ()) == {"last_error"} and message.pk != other.pk:
+                raise DatabaseError("deadlock detected")
+            return real_save(message, *args, **kwargs)
+
+        with patch.object(EmailMessage, "save", autospec=True, side_effect=save):
+            self._fetch(
+                mock_client,
+                self._bounce("<report@x>", ["a@fac1: 5.1.1"], "<b1@mta>"),
+                self._bounce("<other@x>", ["b@fac1: 5.2.2"], "<b2@mta>"),
+            )
+
+        self.assertIsNone(EmailMessage.objects.get(message_id="<report@x>").last_error)
+        self.assertEqual(
+            EmailMessage.objects.get(message_id="<other@x>").last_error,
+            "Bounce <b2@mta>: b@fac1: 5.2.2",
+        )
+        self.assertIsNotNone(EmailMessage.objects.get(message_id="<b1@mta>").pending_bounce_note)
+        self.assertIsNone(EmailMessage.objects.get(message_id="<b2@mta>").pending_bounce_note)
+
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    def test_bounce_without_a_note_leaves_nothing_pending(self, mock_client):
+        """A forged or delayed bounce has nothing to note, now or later."""
+        self._report(to=("a@fac1",))
+
+        self._fetch(mock_client, self._bounce("<report@x>", ["stranger@evil: 5.1.1"]))
+
+        self.assertIsNone(EmailMessage.objects.get(message_id="<bounce@mta>").pending_bounce_note)
+        self.assertFalse(EmailMessage.objects.filter(pending_bounce_note__isnull=False).exists())
+
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    def test_raw_bounce_goes_all_the_way_into_the_case_thread(self, mock_client):
+        """
+        The whole inbound path with a bounce as the server delivers it: read by
+        the real EmailClient, threaded under the report it returns, stored and
+        noted on that report.
+        """
+        original = self._report(
+            message_id="<179493511053.23.1606393343886294862@example.org>",
+            root_message_id="<case-root@x>",
+            references=["<case-root@x>"],
+            to=("soporte@fac.example.org",),
+        )
+        raw = _dsn(RETURNED_MESSAGE)
+        fetched = FakeImboxMessage(
+            message_id="<20261117170522.648C99AE5@mail.example.org>",
+            subject="Undelivered Mail Returned to Sender",
+            sent_from=[{"name": "Mail Delivery System", "email": "MAILER-DAEMON@mail.example.org"}],
+            sent_to=[{"name": "", "email": "incidentes@example.org"}],
+            body={"plain": ["I'm sorry to have to inform you"], "html": []},
+            attachments=[],
+            raw_email=raw,
+        )
+        instance = mock_client.return_value
+        unread = [("1", fetched)]
+        instance.fetch_unread_emails.return_value = unread
+        instance.map_emails.side_effect = _client().map_emails
+
+        tasks.retrieve_emails()
+
+        bounce = EmailMessage.objects.get(message_id="<20261117170522.648C99AE5@mail.example.org>")
+        self.assertTrue(bounce.is_bounce)
+        self.assertEqual(bounce.root_message_id, "<case-root@x>")
+        self.assertEqual(bounce.parent_message_id, original.message_id)
+        self.assertEqual(bounce.references, ["<case-root@x>", original.message_id])
+        self.assertEqual(bounce.subject, "Undelivered Mail Returned to Sender")
+        self.assertIsNone(bounce.pending_bounce_note)
+        self.assertEqual(
+            list(EmailMessage.get_message_thread_by("<case-root@x>")), [original, bounce]
+        )
+
+        original.refresh_from_db()
+        self.assertEqual(original.status, "sent")
+        self.assertEqual(
+            original.last_error,
+            "Bounce <20261117170522.648C99AE5@mail.example.org>: soporte@fac.example.org: "
+            '5.7.1 smtp; 554 5.7.1 clamav: virus found: "Sanesecurity.Jurlbl.9736be.UNOFFICIAL"',
+        )
         instance.mark_emails_as_read.assert_called_once_with(unread)
 
 

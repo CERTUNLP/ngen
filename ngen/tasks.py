@@ -42,6 +42,203 @@ def _advisory_unlock(key: int) -> None:
         cursor.execute("SELECT pg_advisory_unlock(%s)", [key])
 
 
+# Longest note recorded per bounce on the returned message (see
+# _prepare_bounce_notes), how many bounce notes one message keeps and how many
+# pending notes one run writes (see _record_bounce_errors).
+BOUNCE_NOTE_MAX = 1000
+BOUNCE_NOTES_PER_MESSAGE = 20
+BOUNCE_NOTES_PER_RUN = 200
+BOUNCE_NOTE_PREFIX = "Bounce "
+
+
+def _addresses(people):
+    return {(p.get("email") or "").strip().lower() for p in people or [] if isinstance(p, dict)}
+
+
+def _bounced_originals(message_ids):
+    """
+    The stored message each of these Message-IDs names, as ``{message_id:
+    EmailMessage}``. message_id is not unique (before inbound de-duplication, a
+    message ngen sent could be stored again when it came back through the
+    alias): prefer the copy ngen sent, else the first one stored.
+    """
+    sender = (config.EMAIL_SENDER or "").strip().lower()
+    originals = {}
+    message_ids = set(message_ids)
+    if not message_ids:
+        return {}
+    for o in (
+        ngen.models.EmailMessage.objects.filter(message_id__in=message_ids)
+        .defer("body", "body_html")
+        .order_by("created", "id")
+    ):
+        kept = originals.get(o.message_id)
+        if kept is None or (sender not in _addresses(kept.senders) and sender in _addresses(o.senders)):
+            originals[o.message_id] = o
+    return originals
+
+
+def _thread_bounces(messages):
+    """
+    Put each delivery status notification (bounce) in the thread of the message
+    it reports on, so it shows up in that case's conversation instead of as a
+    detached thread. ``EmailClient.map_email`` leaves the returned message's id
+    in ``_bounced_message_id``; a bounce whose original is not stored is left
+    as it is (the original must already be stored: it is one we sent).
+
+    Returns ``[(original, bounce), ...]`` for the bounces that were threaded.
+    """
+    bounces = [m for m in messages if getattr(m, "_bounced_message_id", None)]
+    if not bounces:
+        return []
+    originals = _bounced_originals(m._bounced_message_id for m in bounces)
+    threaded = []
+    for bounce in bounces:
+        original = originals.get(bounce._bounced_message_id)
+        if original is None:
+            logger.info(
+                "retrieve_emails: bounce %s reports on unknown message %s, left unthreaded",
+                bounce.message_id,
+                bounce._bounced_message_id,
+            )
+            continue
+        # Same shape as a reply built by EmailHandler.send_email: References[0]
+        # stays the case root, so answers to the bounce remain in the case too.
+        references = list(original.references or [])
+        if not references or references[0] != original.root_message_id:
+            references.insert(0, original.root_message_id)
+        if original.message_id not in references:
+            references.append(original.message_id)
+        bounce.root_message_id = original.root_message_id
+        bounce.parent_message_id = original.message_id
+        bounce.references = references
+        threaded.append((original, bounce))
+        logger.info(
+            "retrieve_emails: bounce %s threaded under message id=%s (root %s)",
+            bounce.message_id,
+            original.id,
+            original.root_message_id,
+        )
+    return threaded
+
+
+def _prepare_bounce_notes(threaded):
+    """
+    Work out, for each threaded bounce, the line to note on the message it
+    reports on: which recipients failed and why. The line is left on the bounce
+    (``pending_bounce_note``) so that it is stored with it, and
+    ``_record_bounce_errors`` moves it to the original afterwards.
+
+    Anyone can send a message that looks like a bounce, so only failures that
+    make sense are noted: the returned message must be one ngen sent
+    (EMAIL_SENDER) and each failed recipient one it was sent to (To or Bcc).
+    The bounce itself stays in the thread either way, like any other inbound
+    reply. Each line is bounded.
+    """
+    sender = (config.EMAIL_SENDER or "").strip().lower()
+    if not sender:
+        return
+    for original, bounce in threaded:
+        if sender not in _addresses(original.senders):
+            continue
+        sent_to = _addresses(original.recipients) | _addresses(original.bcc_recipients)
+        failures = []
+        for f in getattr(bounce, "_bounce_failures", None) or []:
+            final, used = f["recipient"], f.get("original_recipient") or f["recipient"]
+            if used.lower() in sent_to:
+                who = used if final.lower() == used.lower() else "%s (-> %s)" % (used, final)
+            elif final.lower() in sent_to:
+                who = final
+            else:
+                continue
+            failures.append("%s: %s" % (who, f["detail"]) if f["detail"] else who)
+        if failures:
+            bounce.pending_bounce_note = (
+                BOUNCE_NOTE_PREFIX + "%s: %s" % (bounce.message_id, "; ".join(failures))
+            )[:BOUNCE_NOTE_MAX]
+
+
+def _record_bounce_errors():
+    """
+    Note on each bounced message which recipients failed and why (shown in the
+    email queue), without changing its status: the message did leave ngen, and
+    resending it unchanged would most likely bounce again.
+
+    The notes are read from the stored bounces (``pending_bounce_note``, see
+    ``_prepare_bounce_notes``), not from the messages just fetched: the bounce
+    is marked read and never fetched again, so a note that could not be written
+    (e.g. a database error) stays on its bounce and is written by a later run.
+    The note is appended and the bounce cleared in one transaction, and a note
+    the original already carries is not appended again, so it is written once.
+
+    One line per bounce, appended: a message to several recipients may come
+    back in several bounces (one per remote server), and none of them must
+    hide the others. The number of lines per message is bounded.
+    The append is done under a row lock on a fresh copy, so a value written
+    meanwhile is kept. (async_send_email does not take that lock: a send that
+    is retried after its bounce arrived may still clear the note.)
+
+    Never raises, whatever fails (it runs when the task is already ending): a
+    note left pending is retried by the next run.
+    """
+    EmailMessage = ngen.models.EmailMessage
+    try:
+        pending = list(
+            EmailMessage.objects.filter(pending_bounce_note__isnull=False)
+            .only("id", "message_id", "parent_message_id", "pending_bounce_note")
+            .order_by("id")[:BOUNCE_NOTES_PER_RUN]
+        )
+        originals = _bounced_originals(b.parent_message_id for b in pending)
+    except Exception:
+        logger.exception("retrieve_emails: could not read the pending bounce notes")
+        return
+    for bounce in pending:
+        original = originals.get(bounce.parent_message_id)
+        try:
+            with transaction.atomic():
+                # Clearing the bounce and appending its note commit together.
+                # (The filter also keeps a note from being written twice, were
+                # two runs ever to work on the same bounce.)
+                if not EmailMessage.objects.filter(
+                    pk=bounce.pk, pending_bounce_note__isnull=False
+                ).update(pending_bounce_note=None):
+                    continue
+                current = (
+                    EmailMessage.objects.select_for_update().filter(pk=original.pk).first()
+                    if original is not None
+                    else None
+                )
+                if current is None:
+                    logger.warning(
+                        "retrieve_emails: the message bounce %s reports on is gone, note dropped",
+                        bounce.message_id,
+                    )
+                    continue
+                lines = (current.last_error or "").split("\n")
+                if bounce.pending_bounce_note in lines:
+                    # Already there: the pending note was written back by a
+                    # save of a stale copy of the bounce.
+                    continue
+                if sum(1 for line in lines if line.startswith(BOUNCE_NOTE_PREFIX)) >= BOUNCE_NOTES_PER_MESSAGE:
+                    logger.info(
+                        "retrieve_emails: message id=%s already has %s bounce notes, skipping %s",
+                        current.id,
+                        BOUNCE_NOTES_PER_MESSAGE,
+                        bounce.message_id,
+                    )
+                    continue
+                current.last_error = "\n".join(
+                    filter(None, [current.last_error, bounce.pending_bounce_note])
+                )
+                current.save(update_fields=["last_error"])
+        except Exception:
+            logger.exception(
+                "retrieve_emails: could not record bounce %s on message id=%s, will retry",
+                bounce.message_id,
+                original.id if original is not None else None,
+            )
+
+
 def _store_inbound_emails(messages):
     """
     Insert mapped inbound messages. Normally a single bulk_create; if the
@@ -91,6 +288,8 @@ def _store_inbound_emails(messages):
                 "este registro para no perder la traza."
             ),
             status=EmailMessage.Status.SENT,
+            is_bounce=getattr(message, "is_bounce", False),
+            pending_bounce_note=getattr(message, "pending_bounce_note", None),
             last_error=str(error).replace("\x00", "�")[:2000],
         )
         try:
@@ -860,12 +1059,15 @@ def retrieve_emails():
                 email_client.persist_attachments(message)
                 to_create.append(message)
 
+            threaded_bounces = _thread_bounces(to_create)
+            _prepare_bounce_notes(threaded_bounces)
             created_messages = _store_inbound_emails(to_create)
             logger.info(
-                "retrieve_emails: fetched=%s stored=%s duplicates=%s subjects=%s",
+                "retrieve_emails: fetched=%s stored=%s duplicates=%s bounces_threaded=%s subjects=%s",
                 len(unread_emails),
                 len(created_messages),
                 duplicates,
+                len(threaded_bounces),
                 [m.subject for m in created_messages],
             )
 
@@ -900,6 +1102,10 @@ def retrieve_emails():
         }
 
     finally:
+        # On every run, also with no new mail or with the mail server down: a
+        # note that an earlier run could not write is still waiting on its
+        # bounce, and writing it needs the database only.
+        _record_bounce_errors()
         try:
             if email_client:
                 email_client.logout()

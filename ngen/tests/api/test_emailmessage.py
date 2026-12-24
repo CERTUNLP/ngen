@@ -162,6 +162,48 @@ class TestEmailMessage(APITestCaseWithLogin):
         self.assertEqual(email_message.body, "New body")
 
     @use_test_email_env()
+    def test_is_bounce_is_read_only(self):
+        """Only inbound processing flags a bounce: the api shows it, never sets it."""
+        fields = dict(
+            root_message_id="<root@cert.unlp.edu.ar>",
+            references=[],
+            subject="Test Subject",
+            senders=[{"name": self.app_email_username, "email": self.app_email_sender}],
+            recipients=[{"name": "Victim Name", "email": "victim@organization.com"}],
+            body="Test body",
+        )
+        regular = EmailMessage.objects.create(message_id="<root@cert.unlp.edu.ar>", **fields)
+        bounce = EmailMessage.objects.create(
+            message_id="<bounce@mta>", status="sent", is_bounce=True, **fields
+        )
+
+        response = self.client.patch(
+            self.url_detail(regular.pk), data={"is_bounce": True, "pending_bounce_note": "x"}
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertFalse(response.data["is_bounce"])
+        self.assertNotIn("pending_bounce_note", response.data)
+        regular.refresh_from_db()
+        self.assertFalse(regular.is_bounce)
+        self.assertIsNone(regular.pending_bounce_note)
+
+        response = self.client.patch(self.url_detail(bounce.pk), data={"is_bounce": False})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        bounce.refresh_from_db()
+        self.assertTrue(bounce.is_bounce)
+
+        response = self.client.post(
+            self.url_list,
+            data={**fields, "message_id": "<new@x>", "is_bounce": True},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        self.assertFalse(EmailMessage.objects.get(pk=response.data["id"]).is_bounce)
+
+        response = self.client.get(self.url_detail(bounce.pk))
+        self.assertTrue(response.data["is_bounce"])
+
+    @use_test_email_env()
     @override_settings(CELERY_TASK_ALWAYS_EAGER=True)
     def test_send_email_without_subject(self):
         """
