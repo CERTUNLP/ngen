@@ -10,11 +10,14 @@ import os
 import shutil
 import tempfile
 import time
+from importlib import import_module
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from constance.signals import config_updated
-from django.contrib.auth.models import Permission
+from django.apps import apps
+from django.core.management import call_command
+from django.contrib.auth.models import Group, Permission
 from django.conf import settings
 from django.test import TestCase, override_settings
 import requests
@@ -105,6 +108,40 @@ class TestReportPlaceholders(TestCase):
             "{{ event.reporter.password }} {{ 7|add:7 }}"
         )
         self.assertEqual(render_report_content(text, self.event), text)
+
+    def test_a_field_that_is_not_allowed_stays_as_written_and_is_logged(self):
+        # Left as written and not empty: whoever reads the report sees that
+        # something was meant to be there
+        text = "Host {{ event.address }}, reported by {{ event.reporter }}."
+        with self.assertLogs("ngen.templatetags.ngen_tags", "WARNING") as logs:
+            rendered = render_report_content(text, self.event)
+        self.assertEqual(rendered, "Host 10.0.0.1, reported by {{ event.reporter }}.")
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("{{ event.reporter }}", logs.output[0])
+
+    def test_the_shipped_reports_only_use_allowed_fields(self):
+        # every report ngen ships with is filled whole: nothing in them is
+        # left as written
+        fixtures = os.path.join(settings.BASE_DIR, "ngen", "fixtures")
+        expressions = set()
+        reports = 0
+        for name in sorted(os.listdir(fixtures)):
+            if not name.endswith(".json"):
+                continue
+            with open(os.path.join(fixtures, name), encoding="utf-8") as file:
+                for entry in json.load(file):
+                    if entry.get("model") != "ngen.report":
+                        continue
+                    reports += 1
+                    for value in entry["fields"].values():
+                        if isinstance(value, str):
+                            expressions.update(TEMPLATE_SYNTAX.findall(value))
+        self.assertGreater(reports, 0)
+        self.assertTrue(expressions)
+        for expression in sorted(expressions):
+            match = PLACEHOLDER.fullmatch(expression)
+            self.assertIsNotNone(match, expression)
+            self.assertIn(match.group(1), EVENT_PLACEHOLDERS, expression)
 
     def test_an_expression_that_is_not_filled_is_logged(self):
         text = (
