@@ -233,7 +233,9 @@ class MediaTestCase(APITestCase):
 
     def test_evidence_sent_through_the_api_is_not_stored_in_the_public_folder(self):
         # The body is written by hand: the test client would tidy the name of
-        # the file before sending it, and this is about a client that does not
+        # the file before sending it, and this is about a client that does not.
+        # What keeps the name in is django (the parser of the request and the
+        # check of upload_to): this pins that it stays so for this endpoint
         before = self.public_files()
         known = set(Evidence.objects.values_list("id", flat=True))
         filename = f"../../{settings.CONSTANCE_FILE_ROOT}/teamlogo.png"
@@ -277,8 +279,9 @@ class MediaTestCase(APITestCase):
             f"{settings.CONSTANCE_FILE_ROOT}/folder/{os.path.basename(evidence)}",
         ]:
             self.assertFalse(media.MediaFile(name).is_public)
-            for client in [self.client, self.client_for("analyst")]:
-                with self.subTest(name=name):
+            clients = {"anonymous": self.client, "analyst": self.client_for("analyst")}
+            for who, client in clients.items():
+                with self.subTest(name=name, who=who):
                     response = client.get(self.media_url(name))
                     self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
         # a link that stays in the public folder is a public file like the rest
@@ -401,6 +404,34 @@ class MediaTestCase(APITestCase):
         self.assertServed(response, b"<b>own</b>", "own.html")
         response = self.client_for("outsider").get(wrong)
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_a_stale_token_does_not_hide_a_valid_signature(self):
+        # the frontend fetches the file with its token, which may have expired
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION="Bearer not-a-token")
+        own = self.media_url(self.own_evidence.file.name)
+        signature = media.sign(self.own_evidence.file.name)
+        response = client.get(f"{own}?{media.SIGNATURE_PARAM}={signature}")
+        self.assertServed(response, b"<b>own</b>", "own.html")
+        # the logo is public whatever is sent with the request
+        response = client.get(self.media_url(self.logo))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        # without a valid signature it is refused as anywhere else, so that
+        # the client renews its token, and the same whether the file exists
+        with override_settings(MEDIA_URL_MAX_AGE=-1):
+            expired = client.get(f"{own}?{media.SIGNATURE_PARAM}={signature}")
+        answers = [
+            expired,
+            client.get(own),
+            client.get(f"{own}?{media.SIGNATURE_PARAM}={signature}x"),
+            client.get(self.media_url("evidence/Event/1/none.txt")),
+            client.get(self.media_url(self.attachment)),
+            client.head(own),
+        ]
+        for response in answers:
+            self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(answers[1].data["code"], "token_not_valid")
+        self.assertEqual(answers[1].data, answers[3].data)
 
     def test_an_expired_signature_falls_back_to_the_credentials(self):
         own = self.media_url(self.own_evidence.file.name)
