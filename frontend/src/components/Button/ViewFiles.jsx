@@ -59,6 +59,20 @@ const ViewFiles = (props) => {
     }
   };
 
+  // The name the file is saved under: the one it was uploaded with, without
+  // any folder, or the one it has in the link
+  const filenameOf = (evidence) => {
+    const fromLink = (evidence.file || "").split("?")[0];
+    const last = (value) => (value || "").split(/[\\/]/).pop();
+    let stored = last(fromLink);
+    try {
+      stored = decodeURIComponent(stored);
+    } catch {
+      // kept as it came
+    }
+    return last(evidence.original_filename) || stored || "evidence";
+  };
+
   // Hands the browser a file it already has: a download of the page itself,
   // which opens no tab and navigates nowhere
   const save = (blob, filename) => {
@@ -69,7 +83,8 @@ const ViewFiles = (props) => {
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
-    setTimeout(() => URL.revokeObjectURL(href), 1000);
+    // not at once: some browsers are still reading it
+    setTimeout(() => URL.revokeObjectURL(href), 40000);
   };
 
   // The file is fetched with the credentials of the session and then saved:
@@ -78,13 +93,13 @@ const ViewFiles = (props) => {
   const openFile = (event) => {
     event.preventDefault();
     const file = props.file;
-    if (!file?.url || !file?.file || downloading) {
+    if (!file?.url || downloading) {
       return;
     }
     setDownloading(true);
-    downloadEvidence(file.file)
-      .then((response) => {
-        save(response.data, file.original_filename || "evidence");
+    downloadEvidence(file.url)
+      .then(({ evidence, blob }) => {
+        save(blob, filenameOf(evidence));
       })
       .catch(() => {
         setAlert(t("ngen.evidences.download.error"), "error", "evidence");
@@ -120,7 +135,7 @@ const ViewFiles = (props) => {
               aria-busy={downloading}
               className={`file-details ${props.file?.url ? "" : "disabled"}`}
             >
-              <i className={`${fileIcon} file-icon`}></i>
+              <i className={`${downloading ? "fas fa-spinner fa-spin" : fileIcon} file-icon`}></i>
               <div>
                 <p className="file-name">
                   {props.file?.original_filename

@@ -8,10 +8,16 @@ const getEvidences = () => {
 const getEvidence = (url) => {
   return apiInstance.get(url);
 };
-// The file itself, asked for with the credentials of the session like any
-// other call, so it is read by who is logged in and may read it
-const downloadEvidence = (fileUrl) => {
-  return apiInstance.get(fileUrl, { responseType: "blob" });
+// The file of an evidence, as a blob. The evidence is asked for first: that
+// is an ordinary call, which renews the session if it has to and brings a
+// link signed just now; the file is then fetched with it. Failures are left
+// to the caller to tell
+const downloadEvidence = (evidenceUrl) => {
+  return apiInstance.get(evidenceUrl, { avoidRaise: true }).then((evidence) => {
+    return apiInstance.get(evidence.data.file, { responseType: "blob", avoidRaise: true }).then((file) => {
+      return { evidence: evidence.data, blob: file.data };
+    });
+  });
 };
 const patchEvidence = (url, evidence) => {
   return apiInstance.patch(url, {

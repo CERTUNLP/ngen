@@ -41,8 +41,7 @@ describe("ViewFiles", () => {
     downloadEvidence.mockReset();
     setAlert.mockReset();
     // jsdom has no object urls
-    URL.createObjectURL = vi.fn(() => "blob:ngen/1");
-    URL.revokeObjectURL = vi.fn();
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: vi.fn(() => "blob:ngen/1"), revokeObjectURL: vi.fn() }));
     // the link the card follows to hand the file to the browser
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function () {
       saved.push({ href: this.href, download: this.download, target: this.target });
@@ -53,7 +52,11 @@ describe("ViewFiles", () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    delete URL.createObjectURL;
+    delete URL.revokeObjectURL;
   });
 
   const click = (text) => {
@@ -64,19 +67,19 @@ describe("ViewFiles", () => {
 
   it("fetches the file with the session and saves it under its own name", async () => {
     const blob = new Blob(["content"]);
-    downloadEvidence.mockResolvedValue({ data: blob });
+    downloadEvidence.mockResolvedValue({ evidence, blob });
     render(<ViewFiles file={evidence} index={0} disableDelete />);
     const event = click(/own.txt/);
     await flush();
     expect(event.defaultPrevented).toBe(true);
-    expect(downloadEvidence).toHaveBeenCalledWith(evidence.file);
+    expect(downloadEvidence).toHaveBeenCalledWith(evidence.url);
     expect(URL.createObjectURL).toHaveBeenCalledWith(blob);
     expect(saved).toEqual([{ href: "blob:ngen/1", download: "own.txt", target: "" }]);
     expect(setAlert).not.toHaveBeenCalled();
   });
 
   it("downloads with popups blocked: no tab is opened, the page goes nowhere", async () => {
-    downloadEvidence.mockResolvedValue({ data: new Blob(["content"]) });
+    downloadEvidence.mockResolvedValue({ evidence, blob: new Blob(["content"]) });
     render(<ViewFiles file={evidence} index={0} disableDelete />);
     click(/own.txt/);
     await flush();
@@ -92,6 +95,37 @@ describe("ViewFiles", () => {
     expect(document.querySelectorAll("body > a")).toHaveLength(0);
   });
 
+  it("saves under a plain name, whatever the api knows the file by", async () => {
+    const cases = [
+      [{ original_filename: "evidence/Event/1/abc.txt" }, "abc.txt"],
+      [{ original_filename: "..\\..\\own.txt" }, "own.txt"],
+      [{ original_filename: "" }, "abc.txt"],
+      [{ original_filename: null, file: "http://ngen.test/api/media/evidence/Event/1/informe%20final.pdf?sig=x" }, "informe final.pdf"],
+      [{ original_filename: null, file: null }, "evidence"]
+    ];
+    for (const [fields, expected] of cases) {
+      saved.length = 0;
+      downloadEvidence.mockResolvedValue({ evidence: { ...evidence, ...fields }, blob: new Blob(["content"]) });
+      render(<ViewFiles file={evidence} index={0} disableDelete />);
+      click(/own.txt/);
+      await flush();
+      expect(saved.map((link) => link.download)).toEqual([expected]);
+      cleanup();
+    }
+  });
+
+  it("lets go of the file it handed over, after a while", async () => {
+    vi.useFakeTimers();
+    downloadEvidence.mockResolvedValue({ evidence, blob: new Blob(["content"]) });
+    render(<ViewFiles file={evidence} index={0} disableDelete />);
+    click(/own.txt/);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(saved).toHaveLength(1);
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:ngen/1");
+  });
+
   it("says so when the api refuses, and saves nothing", async () => {
     downloadEvidence.mockRejectedValue(new Error("410"));
     render(<ViewFiles file={evidence} index={0} disableDelete />);
@@ -100,7 +134,7 @@ describe("ViewFiles", () => {
     expect(saved).toEqual([]);
     expect(setAlert).toHaveBeenCalledWith("ngen.evidences.download.error", "error", "evidence");
     // and the card can be used again
-    downloadEvidence.mockResolvedValue({ data: new Blob(["content"]) });
+    downloadEvidence.mockResolvedValue({ evidence, blob: new Blob(["content"]) });
     click(/own.txt/);
     await flush();
     expect(saved).toHaveLength(1);
@@ -118,7 +152,7 @@ describe("ViewFiles", () => {
     await flush();
     click(/own.txt/);
     expect(downloadEvidence).toHaveBeenCalledTimes(1);
-    answer({ data: new Blob(["content"]) });
+    answer({ evidence, blob: new Blob(["content"]) });
     await flush();
     expect(saved).toHaveLength(1);
   });
