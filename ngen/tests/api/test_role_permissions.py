@@ -115,9 +115,9 @@ class TestTheGroupsOfTheFixture(APITestCase):
 class TestNetworkAdminEvidence(APITestCase):
     """
     A network admin reads the evidence of their events and cases. They do not
-    add, edit or delete it, whatever network admin permissions their role
-    holds: not through the evidence endpoint, not as files sent with an event
-    or a case.
+    add, edit or delete a piece of evidence, whatever network admin
+    permissions their role holds: not through the evidence endpoint, not as
+    files sent with an event or a case.
     """
 
     fixtures = FIXTURES + ["group.json"]
@@ -222,10 +222,15 @@ class TestNetworkAdminEvidence(APITestCase):
         self.assertTrue(Evidence.objects.filter(pk=self.evidence.pk).exists())
 
     def test_an_analist_still_deletes_evidence(self):
+        # one of its own: deleting it removes the file from the disk too
+        evidence = Evidence.objects.create(
+            file=SimpleUploadedFile("spare.txt", b"spare evidence"),
+            content_object=self.event,
+        )
         client = client_for(member_of("Analist", "analist"))
-        response = client.delete(f"/api/evidence/{self.evidence.id}/")
+        response = client.delete(f"/api/evidence/{evidence.id}/")
         self.assertEqual(response.status_code, 204)
-        self.assertFalse(Evidence.objects.filter(pk=self.evidence.pk).exists())
+        self.assertFalse(Evidence.objects.filter(pk=evidence.pk).exists())
 
     def test_not_even_a_superuser_adds_evidence_through_that_endpoint(self):
         # The methods are not listed in the view: it is not a matter of role
