@@ -112,26 +112,29 @@ class TestUserAdministration(APITestCase):
             self.patch_target({"is_superuser": True}, client).status_code, 400
         )
 
-    def test_only_the_groups_one_belongs_to_can_be_given(self):
+    def test_only_the_groups_whose_permissions_one_holds_can_be_given(self):
+        # What counts is what the group gives, not belonging to it
         mine = Group.objects.create(name="mine")
+        mine.permissions.add(Permission.objects.get(codename="view_user"))
         other = Group.objects.create(name="other")
-        self.admin.groups.add(mine)
-        client = client_for(User.objects.get(pk=self.admin.pk))
+        other.permissions.add(Permission.objects.get(codename="view_event"))
         group_url = lambda group: f"http://testserver/api/groups/{group.pk}/"
 
-        response = self.patch_target({"groups": [group_url(other)]}, client)
+        response = self.patch_target({"groups": [group_url(other)]})
         self.assertEqual(response.status_code, 400)
         self.assertIn("groups", response.data)
+        response = self.patch_target({"groups": [group_url(mine), group_url(other)]})
+        self.assertEqual(response.status_code, 400)
 
-        response = self.patch_target({"groups": [group_url(mine)]}, client)
+        self.assertFalse(self.admin.groups.exists())
+        response = self.patch_target({"groups": [group_url(mine)]})
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(list(self.target.groups.all()), [mine])
 
-        # With a group the editor lacks, the user is out of their reach
+        # With a group that gives what the editor lacks, the user is out of
+        # their reach
         self.target.groups.add(other)
-        response = self.patch_target(
-            {"groups": [group_url(mine), group_url(other)]}, client
-        )
+        response = self.patch_target({"groups": [group_url(mine), group_url(other)]})
         self.assertEqual(response.status_code, 403, response.data)
 
     def test_only_the_permissions_one_holds_can_be_given(self):
@@ -219,7 +222,9 @@ class TestUserAdministration(APITestCase):
         self.admin.save()
         self.admin.user_permissions.add(Permission.objects.get(codename="delete_user"))
         grouped = user_with("grouped")
-        grouped.groups.add(Group.objects.create(name="Elsewhere"))
+        elsewhere = Group.objects.create(name="Elsewhere")
+        elsewhere.permissions.add(Permission.objects.get(codename="view_event"))
+        grouped.groups.add(elsewhere)
         permitted = user_with("permitted", "view_event")
         web = APIClient()
         web.force_login(self.admin)
@@ -422,7 +427,9 @@ class TestUserAdministration(APITestCase):
         staff.is_staff = True
         staff.save()
         grouped = user_with("grouped")
-        grouped.groups.add(Group.objects.create(name="Elsewhere"))
+        elsewhere = Group.objects.create(name="Elsewhere")
+        elsewhere.permissions.add(Permission.objects.get(codename="view_event"))
+        grouped.groups.add(elsewhere)
         permitted = user_with("permitted", "delete_user")
         edits = (
             {"password": "Another1!x"},
@@ -577,6 +584,240 @@ class TestUserAdministration(APITestCase):
         self.assertNotIn(self.target.password[-12:], changes)
         self.assertNotIn("api_key", changes)
         self.assertNotIn("et-123", changes)
+
+
+class TestReachOfTheShippedGroups(APITestCase):
+    """
+    Reach goes by the permissions held, not by the group that gives them:
+    an administrator who is not a superuser manages the analysts, whose
+    permissions are among their own, and an analyst does not manage an
+    administrator nor anybody who holds a permission they lack.
+    """
+
+    fixtures = FIXTURES + ["group.json"]
+
+    def setUp(self):
+        self.administrators = Group.objects.get(name="Administrator")
+        self.analists = Group.objects.get(name="Analist")
+        self.administrator = self.member("administrator", self.administrators)
+        self.analist = self.member("analist", self.analists)
+        self.colleague = self.member("colleague", self.analists)
+        # an analyst with one permission no analyst has
+        self.extra = self.member("extra", self.analists)
+        self.lacked = Permission.objects.get(codename="change_constance")
+        self.assertNotIn(self.lacked, self.analists.permissions.all())
+        self.extra.user_permissions.add(self.lacked)
+        self.superuser = User.objects.get(username="ngen")
+
+    @staticmethod
+    def member(username, group):
+        user = user_with(username)
+        user.groups.add(group)
+        return user
+
+    @staticmethod
+    def group_url(group):
+        return f"http://testserver/api/groups/{group.pk}/"
+
+    def test_an_administrator_manages_an_analist(self):
+        client = client_for(self.administrator)
+        self.assertFalse(self.administrator.is_superuser)
+        self.assertFalse(self.administrator.groups.filter(name="Analist").exists())
+        response = client.post(
+            "/api/user/",
+            {
+                "username": "newanalist",
+                "email": "newanalist@ngen.test",
+                "password": "Secret1!x",
+                "priority": "http://testserver/api/administration/priority/1/",
+                "groups": [self.group_url(self.analists)],
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        created = User.objects.get(username="newanalist")
+        self.assertEqual(list(created.groups.all()), [self.analists])
+        for data in (
+            {"first_name": "Edited"},
+            {"password": "Another1!x"},
+            {"groups": [self.group_url(self.analists)]},
+            {"is_active": False},
+        ):
+            with self.subTest(field=list(data)[0]):
+                response = client.patch(
+                    f"/api/user/{self.analist.pk}/", data, format="json"
+                )
+                self.assertEqual(response.status_code, 200, response.data)
+        # an account that is closed holds what it held
+        response = client.patch(
+            f"/api/user/{self.analist.pk}/", {"is_active": True}, format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        # the one with the extra permission too: the administrator holds it
+        response = client.patch(
+            f"/api/user/{self.extra.pk}/", {"first_name": "Edited"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(
+            client.delete(f"/api/user/{self.analist.pk}/").status_code, 204
+        )
+        # but not a superuser, nor do they make one
+        response = client.patch(
+            f"/api/user/{self.superuser.pk}/", {"first_name": "x"}, format="json"
+        )
+        self.assertEqual(response.status_code, 403, response.data)
+        response = client.patch(
+            f"/api/user/{self.colleague.pk}/", {"is_superuser": True}, format="json"
+        )
+        self.assertEqual(response.status_code, 400, response.data)
+
+    def test_an_analist_does_not_manage_an_administrator(self):
+        client = client_for(self.analist)
+        closed = self.member("closed", self.administrators)
+        closed.is_active = False
+        closed.save()
+        for user in (self.administrator, closed, self.extra, self.superuser):
+            for data in (
+                {"first_name": "x"},
+                {"password": "Another1!x"},
+                {"email": "mine@evil.test"},
+                {"groups": []},
+                {"user_permissions": []},
+                {"is_active": True},
+            ):
+                with self.subTest(user=user.username, field=list(data)[0]):
+                    response = client.patch(
+                        f"/api/user/{user.pk}/", data, format="json"
+                    )
+                    self.assertEqual(response.status_code, 403, response.data)
+            with self.subTest(user=user.username, action="delete"):
+                response = client.delete(f"/api/user/{user.pk}/")
+                self.assertEqual(response.status_code, 403, response.data)
+                self.assertTrue(User.objects.filter(pk=user.pk).exists())
+
+    def test_an_analist_gives_what_an_analist_holds_and_no_more(self):
+        client = client_for(self.analist)
+        page = f"/api/user/{self.colleague.pk}/"
+        response = client.patch(page, {"first_name": "Edited"}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        both = [self.group_url(self.analists), self.group_url(self.administrators)]
+        response = client.patch(page, {"groups": both}, format="json")
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn("groups", response.data)
+        response = client.patch(
+            page,
+            {
+                "user_permissions": [
+                    f"http://testserver/api/permission/{self.lacked.pk}/"
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn("user_permissions", response.data)
+        response = client.post(
+            "/api/user/",
+            {
+                "username": "newadmin",
+                "email": "newadmin@ngen.test",
+                "password": "Secret1!x",
+                "priority": "http://testserver/api/administration/priority/1/",
+                "groups": [self.group_url(self.administrators)],
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(User.objects.filter(username="newadmin").exists())
+        # the groups below their own are theirs to give
+        responders = Group.objects.get(name="Incident Responder")
+        response = client.patch(
+            page,
+            {"groups": [self.group_url(self.analists), self.group_url(responders)]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        # and they neither add themselves to the administrators
+        response = client.patch(
+            f"/api/user/{self.analist.pk}/", {"groups": both}, format="json"
+        )
+        self.assertEqual(response.status_code, 400, response.data)
+
+    def test_the_admin_site_goes_by_what_is_held_too(self):
+        for user in (self.administrator, self.analist):
+            user.is_staff = True
+            user.save()
+        new = {"password1": "Another1!x", "password2": "Another1!x"}
+        user_admin = admin.site._registry[User]
+
+        def asked_by(user):
+            request = RequestFactory().get("/api/admin/ngen/user/")
+            request.user = User.objects.get(pk=user.pk)
+            return request
+
+        # an analist on an administrator, on the one with the extra
+        # permission and on a superuser: shown, and nothing else
+        web = APIClient()
+        web.force_login(self.analist)
+        for user in (self.administrator, self.extra, self.superuser):
+            with self.subTest(actor="analist", user=user.username):
+                before = user.password
+                page = f"/api/admin/ngen/user/{user.pk}/"
+                self.assertEqual(web.get(f"{page}change/").status_code, 200)
+                self.assertEqual(web.post(f"{page}password/", new).status_code, 403)
+                response = web.post(f"{page}change/", {"email": "mine@evil.test"})
+                self.assertEqual(response.status_code, 403)
+                response = web.post(f"{page}delete/", {"post": "yes"})
+                self.assertEqual(response.status_code, 403)
+                request = asked_by(self.analist)
+                self.assertFalse(user_admin.has_change_permission(request, user))
+                self.assertFalse(user_admin.has_delete_permission(request, user))
+                user.refresh_from_db()
+                self.assertEqual(user.password, before)
+        # on a colleague, as before
+        page = f"/api/admin/ngen/user/{self.colleague.pk}/password/"
+        self.assertEqual(web.post(page, new).status_code, 302)
+
+        # an administrator on an analist and on the one with the extra
+        web.force_login(self.administrator)
+        request = asked_by(self.administrator)
+        for user in (self.analist, self.extra):
+            with self.subTest(actor="administrator", user=user.username):
+                page = f"/api/admin/ngen/user/{user.pk}/password/"
+                self.assertEqual(web.post(page, new).status_code, 302)
+                user.refresh_from_db()
+                self.assertTrue(user.check_password("Another1!x"))
+                self.assertTrue(user_admin.has_change_permission(request, user))
+                self.assertTrue(user_admin.has_delete_permission(request, user))
+        self.assertFalse(user_admin.has_change_permission(request, self.superuser))
+        page = f"/api/admin/ngen/user/{self.superuser.pk}/password/"
+        self.assertEqual(web.post(page, new).status_code, 403)
+        # the groups and permissions of a user stay read-only for both
+        response = web.get(f"/api/admin/ngen/user/{self.analist.pk}/change/")
+        self.assertNotContains(response, 'name="groups"')
+
+    def test_the_groups_stay_closed_under_the_new_rule(self):
+        # What made an administrator reachable by an analist before, taking
+        # the group away from under them, is still refused
+        client = client_for(self.analist)
+        page = f"/api/groups/{self.administrators.pk}/"
+        response = client.patch(page, {"permissions": []}, format="json")
+        self.assertEqual(response.status_code, 403, response.data)
+        self.assertEqual(client.delete(page).status_code, 403)
+        response = client.patch(
+            f"/api/groups/{self.analists.pk}/",
+            {
+                "permissions": [
+                    f"http://testserver/api/permission/{permission.pk}/"
+                    for permission in [*self.analists.permissions.all(), self.lacked]
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400, response.data)
+        response = client.patch(
+            f"/api/user/{self.administrator.pk}/", {"first_name": "x"}, format="json"
+        )
+        self.assertEqual(response.status_code, 403, response.data)
 
 
 class TestGroupAdministration(APITestCase):
