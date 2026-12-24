@@ -2,6 +2,7 @@ import apiInstance from "../api";
 import { COMPONENT_URL, PAGE } from "../../config/constant";
 import setAlert from "../../utils/setAlert";
 import i18next from "i18next";
+import { summarizeDeletion } from "../../utils/bulkDeleteEvents";
 
 const getEvents = (currentPage, filters, order, asNetworkAdmin) => {
   //el parametro es para completar la url con el numero de pagina
@@ -93,6 +94,23 @@ const deleteEvent = (url) => {
     });
 };
 
+const deleteEvents = (urls, cascadeByUrl = {}) => {
+  // Bulk delete: one request per event, a single summary alert at the end.
+  // cascadeByUrl: what each event takes with it, as given by getDeletionScope.
+  // Resolves to the summary, whose failedUrls are the selected events that could not be deleted.
+  return Promise.allSettled(urls.map((url) => apiInstance.delete(url))).then((results) => {
+    const summary = summarizeDeletion(urls, results, cascadeByUrl);
+    const { deleted, failed, merged } = summary;
+    const mergedMsg = merged > 0 ? ` ${i18next.t("ngen.delete.events.merged_deleted", { count: merged })}` : "";
+    if (failed === 0) {
+      setAlert(i18next.t("ngen.delete.events.success", { count: deleted }) + mergedMsg, "success", "event");
+    } else {
+      setAlert(i18next.t("ngen.delete.events.error", { failed, total: deleted + failed }) + mergedMsg, "error", "event");
+    }
+    return summary;
+  });
+};
+
 const mergeEvent = (urlParent, urlChildren) => {
   return patchEvent(urlChildren, { parent: urlParent });
 };
@@ -178,4 +196,4 @@ const simulateEvent = (formData) => {
     });
 };
 
-export { getEvents, postEvent, putEvent, deleteEvent, mergeEvent, getEvent, getAllEvents, getListEvents, patchEvent, markSolved, getQueryEvent, simulateEvent };
+export { getEvents, postEvent, putEvent, deleteEvent, deleteEvents, mergeEvent, getEvent, getAllEvents, getListEvents, patchEvent, markSolved, getQueryEvent, simulateEvent };

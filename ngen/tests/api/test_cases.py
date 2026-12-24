@@ -375,3 +375,72 @@ class TestCase(TagBehaviourTestMixin, APITestCaseWithLogin):
         self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
         with self.assertRaises(Case.DoesNotExist):
             Case.objects.get(pk=case_pk)
+
+    @use_test_email_env()
+    @override_settings(CELERY_TASK_ALWAYS_EAGER=True)
+    def test_case_get_list_filtered_by_event_taxonomy(self):
+        """
+        The list filtered by event taxonomy returns each case that has at least
+        one event of that taxonomy, once, and nothing else.
+        """
+        # Taxonomies picked by slug: none of them is an alias, which would be
+        # replaced by its target when the event is saved
+        other_taxonomy = Taxonomy.objects.get(slug="copyright")
+        unused_taxonomy = Taxonomy.objects.get(slug="botnet")
+        cases_before = Case.objects.count()
+
+        def create_case():
+            return Case.objects.create(
+                priority=self.priority,
+                tlp=self.tlp,
+                casetemplate_creator=self.case_template,
+                state=self.state,
+            )
+
+        def create_event(case, taxonomy, domain):
+            return Event.objects.create(
+                domain=domain,
+                taxonomy=taxonomy,
+                feed=self.feed,
+                tlp=self.tlp,
+                reporter=self.user,
+                priority=self.priority,
+                case=case,
+            )
+
+        # Two events of the taxonomy in the same case must not repeat it
+        case_with_two = create_case()
+        create_event(case_with_two, self.taxonomy, f"one.{self.domain}")
+        create_event(case_with_two, self.taxonomy, f"two.{self.domain}")
+        case_mixed = create_case()
+        create_event(case_mixed, self.taxonomy, f"three.{self.domain}")
+        create_event(case_mixed, other_taxonomy, f"four.{self.domain}")
+        case_other = create_case()
+        create_event(case_other, other_taxonomy, f"five.{self.domain}")
+        create_case()  # without events
+        # An event of the taxonomy that belongs to no case matches nothing
+        create_event(None, self.taxonomy, f"six.{self.domain}")
+
+        def listed(taxonomy_id):
+            response = self.client.get(self.url_list, {"event_taxonomy": taxonomy_id})
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            urls = [case["url"] for case in response.data["results"]]
+            self.assertEqual(response.data["count"], len(urls))
+            return sorted(urls)
+
+        def urls_of(*cases):
+            return sorted(self.base_url + self.url_detail(case.pk) for case in cases)
+
+        self.assertEqual(listed(self.taxonomy.pk), urls_of(case_with_two, case_mixed))
+        self.assertEqual(listed(other_taxonomy.pk), urls_of(case_mixed, case_other))
+
+        self.assertEqual(listed(unused_taxonomy.pk), [])
+
+        # Without the filter every case is listed
+        response = self.client.get(self.url_list)
+        self.assertEqual(response.data["count"], cases_before + 4)
+        self.assertEqual(Case.objects.count(), cases_before + 4)
+
+        # A value that is not an id is refused instead of ignored
+        response = self.client.get(self.url_list, {"event_taxonomy": "not-an-id"})
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)

@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Button, Form, Row, Spinner, Table } from "react-bootstrap";
 import { Link } from "react-router-dom";
 import CrudButton from "components/Button/CrudButton";
 import ModalConfirm from "components/Modal/ModalConfirm";
-import { deleteEvent } from "api/services/events";
+import { deleteEvent, getEvent } from "api/services/events";
+import { countMergedEvents } from "utils/bulkDeleteEvents";
 import Ordering from "components/Ordering/Ordering";
 import LetterFormat from "components/LetterFormat";
 import DateShowField from "components/Field/DateShowField";
@@ -60,6 +61,9 @@ const TableEvents = ({
   setRefresh
 }) => {
   const [deleteUrl, setDeleteUrl] = useState();
+  // Events merged into the one about to be deleted, which go with it
+  const [deleteMerged, setDeleteMerged] = useState(0);
+  const deleteUrlRef = useRef();
   const [remove, setRemove] = useState();
   //checkbox
   const [isCheckAll, setIsCheckAll] = useState(false);
@@ -84,9 +88,16 @@ const TableEvents = ({
     );
   }
 
-  const modalDelete = (name, url) => {
-    setDeleteUrl(url);
-    setRemove(true);
+  const modalDelete = (event) => {
+    setDeleteUrl(event.url);
+    deleteUrlRef.current = event.url;
+    // The confirmation opens once the events merged into it were counted again, so it can't be
+    // confirmed without the warning; unless another event was chosen meanwhile
+    countMergedEvents(event, getEvent).then((merged) => {
+      if (deleteUrlRef.current !== event.url) return;
+      setDeleteMerged(merged);
+      setRemove(true);
+    });
   };
 
   const buttonMarkSolved = (event) => {
@@ -103,6 +114,9 @@ const TableEvents = ({
   const handleDelete = () => {
     deleteEvent(deleteUrl)
       .then((response) => {
+        // The deleted event no longer has a checkbox to deselect it, so drop it from the selection
+        // (items are URLs, or objects with a `url` in the case form)
+        setSelectedEvent?.((prev) => (prev || []).filter((item) => (item?.url ?? item) !== deleteUrl));
         setRefresh(response);
         setRemove(false);
       })
@@ -371,7 +385,7 @@ const TableEvents = ({
                       ) : deleteColumForm ? (
                         <CrudButton type="delete" onClick={() => deleteEventFromForm(event.url)} permissions="delete_event" />
                       ) : (
-                        <CrudButton type="delete" onClick={() => modalDelete(event.name, event.url)} permissions="delete_event" />
+                        <CrudButton type="delete" onClick={() => modalDelete(event)} permissions="delete_event" />
                       )}
                       {disableTemplate ? (
                         ""
@@ -400,6 +414,7 @@ const TableEvents = ({
         type="delete"
         component="Evento"
         name={`${t("ngen.event_one")}`}
+        warning={deleteMerged > 0 ? t("ngen.delete.warning.event_merged", { count: deleteMerged }) : null}
         showModal={remove}
         onHide={() => setRemove(false)}
         ifConfirm={() => handleDelete(deleteUrl)}

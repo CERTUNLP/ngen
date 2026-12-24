@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Badge, Button, Card, Col, Collapse, Form, Modal, Row } from "react-bootstrap";
 import ListViewHeader from "../../components/ListViewHeader/ListViewHeader";
 import CrudButton from "../../components/Button/CrudButton";
@@ -9,9 +9,11 @@ import FilterSelect from "../../components/Filter/FilterSelect";
 import FilterSelectWithDefault from "../../components/Filter/FilterSelectWithDefault";
 import AdvancedPagination from "../../components/Pagination/AdvancedPagination";
 import ModalConfirm from "../../components/Modal/ModalConfirm";
+import setAlert from "../../utils/setAlert";
+import { getDeletionScope, loadDeletionInfo } from "../../utils/bulkDeleteEvents";
 import { patchCase } from "../../api/services/cases";
 //filters
-import { getEvents, mergeEvent } from "../../api/services/events";
+import { getEvents, getEvent, mergeEvent, deleteEvents } from "../../api/services/events";
 import { getMinifiedFeed } from "../../api/services/feeds";
 import { getMinifiedTaxonomy } from "../../api/services/taxonomies";
 import { getMinifiedTlp } from "../../api/services/tlp";
@@ -48,6 +50,15 @@ const ListEvent = ({ routeParams }) => {
   //merge
   const [selectedEvent, setSelectedEvent] = useState([]);
   const [showModal, setShowModal] = useState(false);
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [loadingDeleteScope, setLoadingDeleteScope] = useState(false);
+  // id -> { case, parent, children } of the selected events, as read from the server right before
+  // the delete confirmation was opened
+  const deletionInfoById = useRef({});
+  // Latest selection, read by async callbacks to detect changes made while they were running
+  const selectedEventRef = useRef(selectedEvent);
+  selectedEventRef.current = selectedEvent;
   //filters and search
   const [wordToSearch, setWordToSearch] = useState("");
   const [taxonomyFilter, setTaxonomyFilter] = useState("");
@@ -270,6 +281,75 @@ const ListEvent = ({ routeParams }) => {
     });
   };
 
+  // Events can be merged after their page was loaded (e.g. auto-merge of new events), so the
+  // selected events are read again before computing what the deletion will affect. The
+  // confirmation only opens once that is done and the selection didn't change meanwhile; otherwise
+  // the warnings and the deletion would rely on stale relations.
+  const openDeleteConfirm = () => {
+    if (loadingDeleteScope) return;
+    setLoadingDeleteScope(true);
+    const refreshScope = () => {
+      // A copy: merge() shifts the selection array in place, which an alias would not notice
+      const snapshot = [...selectedEventRef.current];
+      return loadDeletionInfo(snapshot, getEvent).then(({ infoById, missing, error }) => {
+        const current = selectedEventRef.current;
+        if (current.length === 0) return;
+        // Selection changed while refreshing: refresh again for the new selection
+        if (current.length !== snapshot.length || current.some((url, i) => url !== snapshot[i])) {
+          return refreshScope();
+        }
+        // An event that could not be read leaves its relations unverified, so abort
+        if (error) {
+          setAlert(t("ngen.delete.events.scope_error"), "error", "event");
+          return;
+        }
+        // Only what was just read is kept: relations seen earlier may belong to events already deleted
+        deletionInfoById.current = infoById;
+        // A 404 confirms the event is already gone (e.g. deleted from its row): drop it from the selection
+        if (missing.length > 0) {
+          setSelectedEvent((prev) => prev.filter((url) => !missing.includes(url)));
+          if (missing.length === snapshot.length) {
+            // Nothing left to delete: say so instead of doing nothing
+            setAlert(t("ngen.delete.events.unavailable"), "success", "event");
+            reloadPage();
+            return;
+          }
+        }
+        setShowDeleteModal(true);
+      });
+    };
+    refreshScope()
+      .catch((error) => {
+        console.error(error);
+        setAlert(t("ngen.delete.events.scope_error"), "error", "event");
+      })
+      .finally(() => setLoadingDeleteScope(false));
+  };
+
+  const deleteWarnings = () => {
+    if (!showDeleteModal) return [];
+    const { cascaded, inCase } = getDeletionScope(selectedEvent, deletionInfoById.current);
+    const warnings = [];
+    if (cascaded > 0) warnings.push(t("ngen.delete.warning.events_merged", { count: cascaded }));
+    if (inCase > 0) warnings.push(t("ngen.delete.warning.events_in_case", { count: inCase, total: selectedEvent.length }));
+    return warnings;
+  };
+
+  const deleteSelected = () => {
+    if (deleting) return;
+    setDeleting(true);
+    const { toDelete, cascadeByUrl } = getDeletionScope(selectedEvent, deletionInfoById.current);
+    deleteEvents(toDelete, cascadeByUrl)
+      .then(({ failedUrls }) => {
+        // The events that could not be deleted stay selected, so the deletion can be retried
+        setSelectedEvent((prev) => prev.filter((url) => failedUrls.includes(url)));
+        setShowDeleteModal(false);
+        setCurrentPage(1);
+        reloadPage();
+      })
+      .finally(() => setDeleting(false));
+  };
+
   const modalCase = () => {
     //setId
     if (selectedEvent.length > 0) {
@@ -428,6 +508,25 @@ const ListEvent = ({ routeParams }) => {
                   </Badge>
                 </Button>
               </PermissionCheck>
+              {/* A network admin can't delete events, so their view has no delete button */}
+              {!routeParams.asNetworkAdmin && (
+                <PermissionCheck permissions="delete_event">
+                  <Button
+                    disabled={selectedEvent.length === 0 || loadingDeleteScope}
+                    size="lm"
+                    className="text-capitalize"
+                    variant={selectedEvent.length > 0 ? "outline-danger" : "outline-secondary"}
+                    title={t("ngen.delete.header.events")}
+                    onClick={openDeleteConfirm}
+                  >
+                    <i className="fa fa-trash" />
+                    {t("ngen.delete.events")}&nbsp;
+                    <Badge className="badge mr-1" bg={selectedEvent.length > 0 ? "danger" : "secondary"}>
+                      {selectedEvent.length}
+                    </Badge>
+                  </Button>
+                </PermissionCheck>
+              )}
             </ListViewHeader>
           <Collapse in={open}>
             <div id="example-collapse-text">
@@ -563,6 +662,7 @@ const ListEvent = ({ routeParams }) => {
             disbleDateModified={false}
             disableDate={false}
             disableMarkSolved={true}
+            disableColumnDelete={routeParams.asNetworkAdmin}
             basePath={routeParams.basePath}
             setRefresh={setRefresh}
           />
@@ -589,6 +689,17 @@ const ListEvent = ({ routeParams }) => {
           showModal={showModal}
           onHide={() => setShowModal(false)}
           ifConfirm={() => merge()}
+        />
+
+        <ModalConfirm
+          type="delete"
+          component={t("ngen.event_other")}
+          header={t("ngen.delete.header.events")}
+          message={t("ngen.delete.message.events", { count: selectedEvent.length })}
+          warning={deleteWarnings()}
+          showModal={showDeleteModal}
+          onHide={() => { if (!deleting) setShowDeleteModal(false); }}
+          ifConfirm={() => deleteSelected()}
         />
 
         <Modal

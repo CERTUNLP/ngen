@@ -575,6 +575,46 @@ class TestEvent(TagBehaviourTestMixin, APITestCaseWithLogin):
         with self.assertRaises(Case.DoesNotExist):
             Case.objects.get(pk=event_pk)
 
+    def test_event_delete_removes_merged_events(self):
+        """
+        Deleting an event deletes the events merged into it, which the event
+        lists as its children. That list is what the delete confirmation uses
+        to warn about how many events go with it.
+        """
+
+        def create_event(domain, parent=None):
+            return Event.objects.create(
+                domain=domain,
+                taxonomy=self.taxonomy,
+                feed=self.feed,
+                tlp=self.tlp,
+                reporter=self.user,
+                priority=self.priority,
+                parent=parent,
+            )
+
+        parent = create_event("parent.cascade.com")
+        merged = [
+            create_event("one.cascade.com", parent=parent),
+            create_event("two.cascade.com", parent=parent),
+        ]
+        unrelated = create_event("unrelated.cascade.com")
+
+        response = self.client.get(self.url_detail(parent.pk))
+        self.assertEqual(
+            sorted(response.data["children"]),
+            sorted(self.base_url + self.url_detail(event.pk) for event in merged),
+        )
+
+        response = self.client.delete(self.url_detail(parent.pk))
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(
+            Event.objects.filter(
+                pk__in=[parent.pk] + [event.pk for event in merged]
+            ).exists()
+        )
+        self.assertTrue(Event.objects.filter(pk=unrelated.pk).exists())
+
     @use_test_email_env()
     @override_config(CASE_REPORT_NEW_CASES=True)
     @override_settings(CELERY_TASK_ALWAYS_EAGER=True)
