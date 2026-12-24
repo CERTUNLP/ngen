@@ -1,16 +1,156 @@
+import ipaddress
 import whois
 import whoisit
 import socket
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as ResolveTimeout
 import requests
 import logging
 
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 from publicsuffix2 import get_sld
+from requests.adapters import HTTPAdapter
+from requests.utils import select_proxy
+from urllib3.exceptions import LocationParseError
+from urllib3.util import parse_url
 
 from ngen.models.common.parsing import StringIdentifier, StringType
 
 
 logger = logging.getLogger(__name__)
+
+
+# The IPv6 addresses given out as global unicast. What IPv6 calls global
+# outside of them is multicast or an IPv4 address in another form (mapped,
+# compatible, translated through a NAT64 gateway), private or not; so is a
+# 6to4 address, which is inside
+IPV6_GLOBAL_UNICAST = ipaddress.ip_network("2000::/3")
+IPV6_6TO4 = ipaddress.ip_network("2002::/16")
+
+
+class SecurityTxtRefused(Exception):
+    """
+    A security.txt url that is not looked up at all, with the reason to show:
+    not http(s), not a web port, a host that is not public, a url written to
+    be read in two ways (a user, a backslash, a blank), or plain http when
+    the requests leave through a proxy.
+    """
+
+
+class NotPublicURL(requests.exceptions.InvalidURL):
+    """
+    A url that is not asked for: its host is not a public one on a web port.
+    """
+
+
+class PlainHTTPThroughProxy(NotPublicURL):
+    """
+    A plain http url that would leave through a proxy. The proxy is handed
+    the whole url and resolves the name itself, so the request cannot be kept
+    on the address that was checked, and it is not made.
+    """
+
+
+class PublicAdapter(HTTPAdapter):
+    """
+    Connects to the address that was checked, not to whatever the name
+    resolves to by the time of the connection: a name can answer with a
+    public address to the check and with a private one right after (dns
+    rebinding). The name stays where the server needs it: the Host header,
+    the SNI of the TLS handshake and the certificate, which is verified
+    against the name and never against the address.
+
+    Through a proxy the tunnel of an https request is asked for the address,
+    so the proxy does not resolve the name either. A plain http request has
+    no tunnel, and is not made through a proxy (a SOCKS one is given the
+    address like a tunnel is).
+    """
+
+    def send(
+        self, request, stream=False, timeout=None, verify=True, cert=None, proxies=None
+    ):
+        if verify is False:
+            raise NotPublicURL(
+                f"Not requested without verifying the certificate: {request.url!r}"
+            )
+        # the proxies as requests finally settled them, the ones of the
+        # environment included
+        proxy = select_proxy(request.url, proxies)
+        if (
+            proxy
+            and parse_url(request.url).scheme == "http"
+            and not proxy.lower().startswith("socks")
+        ):
+            raise PlainHTTPThroughProxy(
+                f"Not requested, plain http through a proxy: {request.url!r}"
+            )
+        return super().send(
+            request,
+            stream=stream,
+            timeout=timeout,
+            verify=verify,
+            cert=cert,
+            proxies=proxies,
+        )
+
+    def build_connection_pool_key_attributes(self, request, verify, cert=None):
+        host_params, pool_kwargs = super().build_connection_pool_key_attributes(
+            request, verify, cert
+        )
+        address = getattr(request, "public_address", None)
+        if address is None or verify is False:
+            # only PublicSession sends through this adapter, and it sets the
+            # address
+            raise ValueError(f"Not requested, not checked: {request.url!r}")
+        name = host_params["host"]
+        host_params["host"] = address
+        if host_params["scheme"] == "https":
+            pool_kwargs["server_hostname"] = name
+            # as urllib3 does with the name it connects to: a certificate
+            # never carries the dot that ends a fully qualified name
+            pool_kwargs["assert_hostname"] = name.rstrip(".")
+        return host_params, pool_kwargs
+
+
+class PublicSession(requests.Session):
+    """
+    A session that only asks public hosts on a web port, whatever sent it
+    there: the first url, a redirect, or a link found in an answer. The
+    libraries that look a contact up follow both on their own.
+
+    Every request, so every hop of a redirect, is resolved and checked here,
+    once, and sent to one of those addresses (see PublicAdapter).
+    """
+
+    def __init__(self, adapter=None):
+        super().__init__()
+        adapter = adapter or PublicAdapter()
+        self.mount("https://", adapter)
+        self.mount("http://", adapter)
+
+    def send(self, request, **kwargs):
+        target = ContactLookupService.public_target(request.url)
+        if target is None:
+            raise NotPublicURL(
+                f"Not requested, not a public web host: {request.url!r}"
+            )
+        url, addresses = target
+        # http.client would write the address of the connection
+        request.headers["Host"] = parse_url(url).netloc
+        for tried, address in enumerate(addresses, 1):
+            request.public_address = address
+            try:
+                return super().send(request, **kwargs)
+            except (
+                requests.exceptions.SSLError,
+                requests.exceptions.ProxyError,
+            ):
+                raise
+            except requests.exceptions.ConnectionError:
+                # an address that does not answer: the next one of the same
+                # resolution is tried, as a connection by name would
+                if tried == len(addresses):
+                    raise
 
 
 class ContactLookupService:
@@ -51,6 +191,37 @@ class ContactLookupService:
             logger.error(f"Error in WHOIS lookup: {e}")
             return {"error": str(e)}
 
+    RDAP_SESSION = None
+
+    @staticmethod
+    def rdap_session():
+        """
+        The session whoisit asks through, one that only reaches public hosts.
+
+        whoisit keeps a session of its own and takes the one it is given only
+        when it has none, which is never: so ours is put in its place, and a
+        whoisit that would still ask through another one is not asked at all.
+        """
+        if ContactLookupService.RDAP_SESSION is None:
+            # the settings of the adapter whoisit mounts on its own session:
+            # it waits and asks again when a registry answers that it is
+            # asked too often
+            theirs = whoisit.utils.create_session().get_adapter("https://")
+            ContactLookupService.RDAP_SESSION = PublicSession(
+                PublicAdapter(
+                    max_retries=theirs.max_retries,
+                    pool_connections=theirs._pool_connections,
+                    pool_maxsize=theirs._pool_maxsize,
+                )
+            )
+        session = ContactLookupService.RDAP_SESSION
+        whoisit.utils._default_session["secure"] = session
+        # and the one it downloads the list of registries with
+        whoisit._bootstrap.session = session
+        if whoisit.utils.get_session(session) is not session:
+            raise RuntimeError("whoisit does not ask through the session it is given")
+        return session
+
     @staticmethod
     def rdap_lookup(ip_or_domain, str_type=None, url=None):
         """
@@ -63,13 +234,18 @@ class ContactLookupService:
                 return {"error": "Invalid domaian, IP or ASN value."}
 
             res = {}
+            # whoisit follows the redirects of a registry and, for a domain,
+            # the link to the registrar that the registry answers with: each
+            # of those is asked through a session that only reaches public
+            # hosts
+            session = ContactLookupService.rdap_session()
             whoisit.bootstrap()
             if str_type == StringType.ASN:
-                res = whoisit.asn(ip_or_domain)
+                res = whoisit.asn(ip_or_domain, session=session)
             elif StringIdentifier.network_map[str_type] == StringType.CIDR:
-                res = whoisit.ip(ip_or_domain)
+                res = whoisit.ip(ip_or_domain, session=session)
             elif StringIdentifier.network_map[str_type] == StringType.DOMAIN:
-                res = whoisit.domain(ip_or_domain)
+                res = whoisit.domain(ip_or_domain, session=session)
             else:
                 return {"error": "Invalid domain, IP or ASN."}
 
@@ -101,6 +277,217 @@ class ContactLookupService:
             logger.error(f"Error in RDAP lookup: {e}")
             return {"error": str(e)}
 
+    # A security.txt is fetched from a host that the user named: the request
+    # leaves from inside the deployment, so it must not reach anything that
+    # only the deployment can reach. The name is resolved once, here, and the
+    # request goes to the address that was checked (see PublicAdapter), so a
+    # name that changes its answer after the check (dns rebinding) gains
+    # nothing
+    SECURITYTXT_TIMEOUT = 10
+    DNS_TIMEOUT = SECURITYTXT_TIMEOUT
+    SECURITYTXT_MAX_BYTES = 64 * 1024
+    SECURITYTXT_PORTS = (80, 443)
+    SECURITYTXT_REDIRECTS = (301, 302, 303, 307, 308)
+    SECURITYTXT_REFUSED = (
+        "Not looked up: only a public host on a web port (80, 443) is requested."
+    )
+    SECURITYTXT_REFUSED_PROXY = (
+        "Not looked up: plain http is not requested through a proxy."
+    )
+
+    @staticmethod
+    def resolve(hostname):
+        """
+        The addresses of ``hostname``, waited for as long as the page itself:
+        getaddrinfo has no timeout of its own, and a resolver that does not
+        answer would hold the worker.
+        """
+        pool = ThreadPoolExecutor(max_workers=1)
+        try:
+            return pool.submit(socket.getaddrinfo, hostname, None).result(
+                timeout=ContactLookupService.DNS_TIMEOUT
+            )
+        finally:
+            # a resolution still running is left to end on its own
+            pool.shutdown(wait=False)
+
+    @staticmethod
+    def public_addresses(hostname):
+        """
+        The addresses the name resolves to, the IPv4 ones first, or none when
+        any of them is not a public one.
+        """
+        try:
+            infos = ContactLookupService.resolve(hostname)
+        except (socket.gaierror, UnicodeError, ValueError, ResolveTimeout):
+            return []
+        addresses = []
+        for info in infos or []:
+            try:
+                address = ipaddress.ip_address(info[4][0])
+            except ValueError:
+                return []
+            if not ContactLookupService.is_public_address(address):
+                return []
+            if address not in addresses:
+                addresses.append(address)
+        return [str(address) for address in sorted(addresses, key=lambda a: a.version)]
+
+    @staticmethod
+    def is_public_host(hostname):
+        """
+        Whether every address the name resolves to is a public one.
+        """
+        return bool(ContactLookupService.public_addresses(hostname))
+
+    @staticmethod
+    def is_public_address(address):
+        """
+        Whether a page can be asked from ``address``: a global unicast one.
+        """
+        if not address.is_global or address.is_multicast:
+            return False
+        if address.version == 4:
+            return True
+        return address in IPV6_GLOBAL_UNICAST and address not in IPV6_6TO4
+
+    @staticmethod
+    def written_url(url):
+        """
+        The url as requests writes it and its host, or None when it is not
+        one to ask for: only http(s), a web port, and no user, backslash,
+        blank or control character in it. Nothing is resolved here.
+
+        The host is the one requests connects to. requests reads a url with
+        urllib3 and not with urlparse, and the two do not agree on where the
+        host ends: in ``http://10.0.0.1\\@example.com/`` urlparse sees
+        example.com and requests connects to 10.0.0.1. So the url is prepared
+        as requests does and the host is taken from that; a url the two would
+        still read differently is refused as well.
+        """
+        if not isinstance(url, str) or "\\" in url:
+            return None
+        if any(char.isspace() or not char.isprintable() for char in url):
+            return None
+        try:
+            prepared = requests.Request("GET", url).prepare().url
+            target = parse_url(prepared)
+            parsed = urlparse(prepared)
+            parsed_host, parsed_port = parsed.hostname, parsed.port
+        except (requests.RequestException, LocationParseError, ValueError):
+            return None
+        if target.scheme not in ("http", "https") or not target.host:
+            return None
+        if target.auth is not None or "@" in parsed.netloc:
+            return None
+        host = target.host.strip("[]").lower()
+        if host != (parsed_host or "").lower() or target.port != parsed_port:
+            return None
+        if (
+            target.port is not None
+            and target.port not in ContactLookupService.SECURITYTXT_PORTS
+        ):
+            return None
+        return prepared, host
+
+    @staticmethod
+    def public_target(url):
+        """
+        The url as requests writes it and the addresses to ask it from, or
+        None when it is not one to ask for: see written_url, and its host has
+        to resolve to public addresses only. The name is resolved here and
+        nowhere else: the request goes to one of the addresses returned.
+        """
+        written = ContactLookupService.written_url(url)
+        if written is None:
+            return None
+        prepared, host = written
+        addresses = ContactLookupService.public_addresses(host)
+        if not addresses:
+            return None
+        return prepared, addresses
+
+    @staticmethod
+    def checked_public_url(url):
+        """
+        The url as requests writes it, or None when it is not one to ask for.
+        """
+        target = ContactLookupService.public_target(url)
+        return target[0] if target else None
+
+    @staticmethod
+    def validate_securitytxt_url(url):
+        """
+        Whether the url of a security.txt lookup is one that is looked up.
+        """
+        return ContactLookupService.checked_public_url(url) is not None
+
+    @staticmethod
+    def fetch_securitytxt(url):
+        """
+        The url finally read and the text behind it, or None when there is
+        none. A redirect is followed one hop, to a target that passes the same
+        checks: requests would otherwise follow it anywhere, checked or not.
+        A first url that fails the checks is refused, not missing. Each hop
+        is resolved, checked and sent to the checked address by the session.
+        """
+        with PublicSession() as session:
+            for hop in range(2):
+                try:
+                    if ContactLookupService.written_url(url) is None:
+                        raise NotPublicURL(url)
+                    response = session.get(
+                        url,
+                        timeout=ContactLookupService.SECURITYTXT_TIMEOUT,
+                        allow_redirects=False,
+                        stream=True,
+                    )
+                except NotPublicURL as refused:
+                    if hop > 0:
+                        return None
+                    if isinstance(refused, PlainHTTPThroughProxy):
+                        raise SecurityTxtRefused(
+                            ContactLookupService.SECURITYTXT_REFUSED_PROXY
+                        )
+                    raise SecurityTxtRefused(ContactLookupService.SECURITYTXT_REFUSED)
+                except requests.exceptions.RequestException:
+                    raise
+                except ValueError:
+                    # requests reads the Location of a redirect on its own,
+                    # and one that is not a url at all fails there
+                    return None
+                with response:
+                    # the url as it was asked for
+                    url = response.url
+                    if (
+                        response.status_code
+                        in ContactLookupService.SECURITYTXT_REDIRECTS
+                    ):
+                        location = response.headers.get("Location")
+                        if not location:
+                            return None
+                        try:
+                            url = urljoin(url, location)
+                        except ValueError:
+                            # a Location that is not a url at all
+                            return None
+                        continue
+                    if response.status_code != 200:
+                        return None
+                    body = response.raw.read(
+                        ContactLookupService.SECURITYTXT_MAX_BYTES,
+                        decode_content=True,
+                    )
+                    try:
+                        text = body.decode(
+                            response.encoding or "utf-8", errors="replace"
+                        )
+                    except LookupError:
+                        # a charset that the server made up
+                        text = body.decode("utf-8", errors="replace")
+                    return url, text
+        return None
+
     @staticmethod
     def securitytxt_lookup(domain, str_type=None, url=None):
         """
@@ -122,25 +509,29 @@ class ContactLookupService:
             else:
                 parsed_url = f"https://{domain}/.well-known/security.txt"
 
-            response = requests.get(parsed_url)
-
-            if response.status_code == 200:
-                abuse_emails = [
-                    l.split(":")[-1].strip()
-                    for l in response.text.lower().split("\n")
-                    if l.startswith("contact: mailto:")
-                ]
-                abuse_emails = [
-                    ContactLookupService.clean_email(e) for e in abuse_emails if e
-                ]
-                return {
-                    "url": parsed_url,
-                    "raw": response.text,
-                    "abuse_emails": abuse_emails,
-                }
-
-            else:
+            try:
+                found = ContactLookupService.fetch_securitytxt(parsed_url)
+            except SecurityTxtRefused as refused:
+                # Refused, not missing: the analyst is told why nothing came back
+                return {"error": str(refused)}
+            if found is None:
                 return {"error": "No security.txt found."}
+            # the url read, after a redirect, is the one shown
+            parsed_url, text = found
+
+            abuse_emails = [
+                l.split(":")[-1].strip()
+                for l in text.lower().split("\n")
+                if l.startswith("contact: mailto:")
+            ]
+            abuse_emails = [
+                ContactLookupService.clean_email(e) for e in abuse_emails if e
+            ]
+            return {
+                "url": parsed_url,
+                "raw": text,
+                "abuse_emails": abuse_emails,
+            }
 
         except Exception as e:
             logger.error(f"Error in security txt lookup: {e}")
@@ -308,12 +699,25 @@ class ContactLookupService:
                         solved_domain_query = ContactLookupService.resolve_ip(
                             hostname_query
                         )
-                        solved_domain_type = StringIdentifier.guess(solved_domain_query)
-                        result["solved_domain"] = (
-                            ContactLookupService.get_contact_info_of_type(
-                                solved_domain_query, solved_domain_type, url=url
+                        # The name is resolved by the resolver of the
+                        # deployment: an address that is not public is
+                        # neither shown nor looked up outside
+                        if ContactLookupService.is_public_address(
+                            ipaddress.ip_address(solved_domain_query)
+                        ):
+                            solved_domain_type = StringIdentifier.guess(
+                                solved_domain_query
                             )
-                        )
+                            result["solved_domain"] = (
+                                ContactLookupService.get_contact_info_of_type(
+                                    solved_domain_query, solved_domain_type, url=url
+                                )
+                            )
+                        else:
+                            solved_domain_query = None
+                            logger.debug(
+                                f"<{hostname_query}> resolves to an address that is not public"
+                            )
                     except Exception as e:
                         logger.debug(
                             f"Error in resolving domain <{hostname_query}> from <{url_ip_domain}>: {e}"

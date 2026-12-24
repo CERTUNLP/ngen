@@ -51,4 +51,11 @@ class CustomPermissionSupport(models.Model):
             ("use_stringidentifier", "Use StringIdentifier"),
             ("view_dashboard_network_admin", "View Dashboard as network admin"),
             ("view_about_page", "View About page"),
+            # The contact lookup tool. The view asked for these before they
+            # existed, so only superusers could use it
+            ("can_do_whois", "Can use the contact lookup"),
+            (
+                "can_do_whois_full",
+                "Can look up contacts outside ngen (whois, rdap, security.txt)",
+            ),
         )

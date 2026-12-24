@@ -1,12 +1,14 @@
-import os
 import time
 import random
 import django_filters
 from auditlog.models import LogEntry
 from django.contrib.contenttypes.models import ContentType
+from django.core.cache import cache
 from django.urls import reverse
 from django.views.generic import TemplateView
+from PIL import Image
 from rest_framework import filters, permissions, status, viewsets, serializers
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.parsers import MultiPartParser
@@ -22,7 +24,7 @@ from ngen.permissions import (
     CustomMethodApiViewPermission,
     CustomModelPermissions,
 )
-from project import settings
+from django.conf import settings
 from ngen.tasks import whois_lookup, export_events_for_email_task, internal_address_info
 
 
@@ -311,17 +313,47 @@ class TeamLogoFileUploadView(APIView):
     permission_classes = [CustomApiViewPermission]
     required_permissions = ["ngen.change_constance"]
 
+    MAX_LOGO_SIZE = 2 * 1024 * 1024
+    MAX_LOGO_PIXELS = settings.LOGO_MAX_PIXELS
+    LOGO_FORMATS = settings.LOGO_FORMATS
+
     def put(self, request, format=None):
-        file_obj = request.data["file"]
+        file_obj = request.data.get("file")
+        if file_obj is None or not hasattr(file_obj, "chunks"):
+            return Response(
+                {"detail": "A file is required."}, status=status.HTTP_400_BAD_REQUEST
+            )
+        if file_obj.size > self.MAX_LOGO_SIZE:
+            return Response(
+                {"detail": "The logo must be smaller than 2 MB."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        # Only a raster image is accepted: the file is served inline as the
+        # team logo, and an svg carries scripts. Decoded whole: a truncated
+        # file fails here, not in the handler that makes the thumbnail
+        try:
+            image = Image.open(file_obj)
+            width, height = image.size
+            if width * height > self.MAX_LOGO_PIXELS:
+                raise ValueError("too many pixels")
+            image.load()
+        except Exception:
+            return Response(
+                {"detail": "The logo must be an image of a reasonable size."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if image.format not in self.LOGO_FORMATS:
+            return Response(
+                {"detail": "The logo must be a png, jpeg, gif or webp image."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        file_obj.seek(0)
 
-        # destination = settings.LOGO_PATH
-        destination = os.path.join(settings.LOGO_PATH)
-
-        with open(destination, "wb+") as file:
+        with open(settings.LOGO_PATH, "wb+") as file:
             for chunk in file_obj.chunks():
                 file.write(chunk)
 
-        config.TEAM_LOGO = destination
+        config.TEAM_LOGO = settings.LOGO_PATH
 
         return Response(status=204)
 
@@ -342,8 +374,20 @@ class WhoisLookupView(APIView):
         ip_or_domain = serializer.validated_data["ip_or_domain"]
         scope = serializer.validated_data.get("scope", None)
 
-        if request.user.is_superuser or request.user.has_perm("ngen.can_do_whois_full"):
-            task = whois_lookup.delay(ip_or_domain, scope=scope)
+        # can_do_whois reads what ngen knows; asking whois, rdap and the
+        # security.txt of the outside takes can_do_whois_full
+        if not (
+            request.user.is_superuser or request.user.has_perm("ngen.can_do_whois_full")
+        ):
+            if scope not in (None, "internal"):
+                raise PermissionDenied(
+                    "Looking outside of ngen takes the full lookup permission."
+                )
+            scope = "internal"
+
+        task = whois_lookup.delay(ip_or_domain, scope=scope)
+        # Whoever queued it is the one who reads the result
+        cache.set(lookup_task_key(task.id), request.user.pk, LOOKUP_TASK_TTL)
 
         return Response(
             {
@@ -395,14 +439,30 @@ class AddressInfoView(APIView):
         return Response(data, status=status.HTTP_200_OK)
 
 
+# For how long the result of a lookup is readable by whoever queued it
+LOOKUP_TASK_TTL = 60 * 60
+
+
+def lookup_task_key(task_id):
+    return f"lookup-task:{task_id}"
+
+
 class TaskStatusView(APIView):
     """
-    Consulta el estado de la tarea dada su ID.
+    The state and result of a task, by id: a staff member reads any task,
+    whoever queued a lookup reads that one.
     """
 
-    permission_classes = [permissions.IsAdminUser]
+    permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request, task_id):
+        user = request.user
+        if not (
+            user.is_staff
+            or user.is_superuser
+            or cache.get(lookup_task_key(task_id)) == user.pk
+        ):
+            raise PermissionDenied()
         task_result = AsyncResult(task_id)
 
         if task_result.state == "PENDING":
