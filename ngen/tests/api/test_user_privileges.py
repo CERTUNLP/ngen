@@ -12,12 +12,18 @@ from auditlog.models import LogEntry
 from django.apps import apps
 from django.contrib import admin
 from django.contrib.auth.models import Group, Permission
+from django.core.cache import cache
 from django.test import RequestFactory, SimpleTestCase
+from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient, APITestCase
-from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken
+from rest_framework_simplejwt.token_blacklist.models import (
+    BlacklistedToken,
+    OutstandingToken,
+)
 from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
 from ngen.models import Analyzer, User
+from ngen.serializers.auth import UserSerializer, users_within_reach
 from ngen.tokens import SessionRefreshToken
 from ngen.utils import mask_secrets
 
@@ -844,6 +850,107 @@ class TestReachOfTheShippedGroups(APITestCase):
         response = web.get(f"/api/admin/ngen/user/{self.analist.pk}/change/")
         self.assertNotContains(response, 'name="groups"')
 
+    def test_the_reach_as_a_queryset_is_the_reach_one_by_one(self):
+        self.member("staffer", self.analists).is_staff = True
+        staffer = User.objects.get(username="staffer")
+        staffer.is_staff = True
+        staffer.save()
+        closed = self.member("closed", self.administrators)
+        closed.is_active = False
+        closed.save()
+        for actor in (self.administrator, self.analist, staffer, self.superuser):
+            within = set(users_within_reach(actor))
+            for user in User.objects.all():
+                with self.subTest(actor=actor.username, user=user.username):
+                    self.assertEqual(
+                        user in within, UserSerializer.within_reach(user, actor)
+                    )
+
+    def test_the_tokens_on_the_admin_site_are_those_of_the_users_within_reach(self):
+        # The administrators hold the permissions on the tokens to act on
+        # the tokens of the users: of the users they manage, not of a
+        # superuser, whose token is good to sign in as one
+        for user in (self.administrator, self.analist):
+            user.is_staff = True
+            user.save()
+        key = lambda user: Token.objects.get(user=user).key
+        session = {
+            user.username: RefreshToken.for_user(user)["jti"]
+            for user in (
+                self.administrator,
+                self.analist,
+                self.colleague,
+                self.extra,
+                self.superuser,
+            )
+        }
+        seen_by = {
+            # the analists hold the permissions that view them
+            "analist": (self.analist, {"analist", "colleague"}),
+            "administrator": (
+                self.administrator,
+                {"administrator", "analist", "colleague", "extra"},
+            ),
+            "ngen": (self.superuser, set(session)),
+        }
+        users = {user.username: user for user in User.objects.all()}
+        web = APIClient()
+        for actor, seen in seen_by.values():
+            web.force_login(actor)
+            tokens = web.get("/api/admin/authtoken/tokenproxy/")
+            sessions = web.get("/api/admin/token_blacklist/outstandingtoken/")
+            self.assertEqual(tokens.status_code, 200)
+            self.assertEqual(sessions.status_code, 200)
+            for username, jti in session.items():
+                with self.subTest(actor=actor.username, user=username):
+                    user = users[username]
+                    page = f"/api/admin/authtoken/tokenproxy/{user.pk}/change/"
+                    outstanding = OutstandingToken.objects.get(jti=jti)
+                    detail = (
+                        "/api/admin/token_blacklist/outstandingtoken/"
+                        f"{outstanding.pk}/change/"
+                    )
+                    if username in seen:
+                        self.assertContains(tokens, key(user))
+                        self.assertContains(sessions, jti)
+                        self.assertEqual(web.get(page).status_code, 200)
+                        self.assertContains(web.get(detail), outstanding.token)
+                    else:
+                        self.assertNotContains(tokens, key(user))
+                        self.assertNotContains(sessions, jti)
+                        # not found: the site sends back to its index
+                        self.assertEqual(web.get(page).status_code, 302)
+                        self.assertEqual(web.get(detail).status_code, 302)
+
+        # acting on them, which the administrators may: within reach only
+        web.force_login(self.administrator)
+        page = f"/api/admin/authtoken/tokenproxy/{self.analist.pk}/change/"
+        response = web.post(page, {"user": self.superuser.pk})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            Token.objects.get(user=self.superuser).key, key(self.superuser)
+        )
+        self.assertTrue(Token.objects.filter(user=self.analist).exists())
+        page = f"/api/admin/authtoken/tokenproxy/{self.superuser.pk}/delete/"
+        self.assertEqual(web.post(page, {"post": "yes"}).status_code, 302)
+        self.assertTrue(Token.objects.filter(user=self.superuser).exists())
+        page = f"/api/admin/authtoken/tokenproxy/{self.analist.pk}/delete/"
+        self.assertEqual(web.post(page, {"post": "yes"}).status_code, 302)
+        self.assertFalse(Token.objects.filter(user=self.analist).exists())
+        response = web.post(
+            "/api/admin/authtoken/tokenproxy/add/", {"user": self.analist.pk}
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(Token.objects.filter(user=self.analist).exists())
+
+        add = "/api/admin/token_blacklist/blacklistedtoken/add/"
+        beyond = OutstandingToken.objects.get(jti=session["ngen"])
+        within = OutstandingToken.objects.get(jti=session["analist"])
+        self.assertEqual(web.post(add, {"token": beyond.pk}).status_code, 200)
+        self.assertFalse(BlacklistedToken.objects.filter(token=beyond).exists())
+        self.assertEqual(web.post(add, {"token": within.pk}).status_code, 302)
+        self.assertTrue(BlacklistedToken.objects.filter(token=within).exists())
+
     def test_the_groups_stay_closed_under_the_new_rule(self):
         # What made an administrator reachable by an analist before, taking
         # the group away from under them, is still refused
@@ -867,6 +974,98 @@ class TestReachOfTheShippedGroups(APITestCase):
             f"/api/user/{self.administrator.pk}/", {"first_name": "x"}, format="json"
         )
         self.assertEqual(response.status_code, 403, response.data)
+
+
+class TestOwnApiToken(APITestCase):
+    """
+    The api token of a user is theirs to get, whatever their group: it is
+    handed over for their own credentials and asks for no permission. It
+    does not change with the password.
+    """
+
+    fixtures = FIXTURES + ["group.json"]
+    GROUPS = ("Administrator", "Analist", "Incident Responder", "Network Admin")
+
+    def setUp(self):
+        cache.clear()
+        self.users = {}
+        for name in self.GROUPS:
+            user = user_with(name.lower().replace(" ", ""))
+            user.groups.add(Group.objects.get(name=name))
+            self.users[name] = user
+
+    def token_of(self, user, password="Secret1!x"):
+        return APIClient().post(
+            "/api/token/simple/", {"username": user.username, "password": password}
+        )
+
+    def test_every_group_gets_its_own_token_and_signs_in_with_it(self):
+        keys = set()
+        for name, user in self.users.items():
+            with self.subTest(group=name):
+                response = self.token_of(user)
+                self.assertEqual(response.status_code, 200, response.data)
+                key = response.data["token"]
+                self.assertEqual(key, Token.objects.get(user=user).key)
+                keys.add(key)
+                # the same one every time it is asked for
+                self.assertEqual(self.token_of(user).data["token"], key)
+                client = APIClient()
+                client.credentials(HTTP_AUTHORIZATION=f"Token {key}")
+                # every shipped group may list the groups
+                response = client.get("/api/groups/")
+                self.assertEqual(response.status_code, 200, response.data)
+                self.assertEqual(response.wsgi_request.user, user)
+        self.assertEqual(len(keys), len(self.GROUPS))
+
+    def test_the_token_is_handed_over_for_the_own_credentials_only(self):
+        for name, user in self.users.items():
+            with self.subTest(group=name):
+                response = self.token_of(user, password="Not-mine1!")
+                self.assertEqual(response.status_code, 400, response.data)
+                self.assertNotIn("token", response.data)
+        self.assertEqual(APIClient().get("/api/groups/").status_code, 401)
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION="Token not-a-token")
+        self.assertEqual(client.get("/api/groups/").status_code, 401)
+
+    def test_a_token_taken_away_is_handed_over_again(self):
+        # as when an administrator deletes it on the admin site
+        for name, user in self.users.items():
+            with self.subTest(group=name):
+                old = self.token_of(user).data["token"]
+                Token.objects.filter(user=user).delete()
+                response = self.token_of(user)
+                self.assertEqual(response.status_code, 200, response.data)
+                self.assertNotEqual(response.data["token"], old)
+                client = APIClient()
+                client.credentials(HTTP_AUTHORIZATION=f"Token {old}")
+                self.assertEqual(client.get("/api/groups/").status_code, 401)
+
+    def test_the_token_does_not_change_with_the_password(self):
+        superuser = User.objects.get(username="ngen")
+        for name, user in self.users.items():
+            with self.subTest(group=name):
+                key = self.token_of(user).data["token"]
+                response = client_for(superuser).patch(
+                    f"/api/user/{user.pk}/", {"password": "Another1!x"}, format="json"
+                )
+                self.assertEqual(response.status_code, 200, response.data)
+                response = self.token_of(user, password="Another1!x")
+                self.assertEqual(response.data["token"], key)
+                client = APIClient()
+                client.credentials(HTTP_AUTHORIZATION=f"Token {key}")
+                self.assertEqual(client.get("/api/groups/").status_code, 200)
+
+    def test_a_closed_account_gets_no_token_and_its_token_opens_nothing(self):
+        user = self.users["Analist"]
+        key = self.token_of(user).data["token"]
+        user.is_active = False
+        user.save()
+        self.assertEqual(self.token_of(user).status_code, 400)
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION=f"Token {key}")
+        self.assertEqual(client.get("/api/groups/").status_code, 401)
 
 
 class TestGroupAdministration(APITestCase):
@@ -1081,25 +1280,16 @@ class TestGroupAdministration(APITestCase):
         self.assertEqual(response.status_code, 302)
         self.assertIn("change_constance", self.held())
 
-    def test_tokens_and_periodic_tasks_are_for_superusers_on_the_admin_site(self):
-        # The packages show there the api token and the refresh tokens of
-        # every user, good to sign in as them, and let a periodic task run
-        # any task with any argument: no model permission opens them
+    def test_periodic_tasks_are_for_superusers_on_the_admin_site(self):
+        # The task package lets a periodic task run any task with any
+        # argument: no model permission opens it
         self.analist.is_staff = True
         self.analist.save()
         for permission in Permission.objects.filter(
-            content_type__app_label__in=(
-                "authtoken",
-                "token_blacklist",
-                "django_celery_beat",
-            )
+            content_type__app_label="django_celery_beat"
         ):
             self.analist.user_permissions.add(permission)
-        RefreshToken.for_user(self.superuser)
         pages = (
-            "authtoken/tokenproxy/",
-            "token_blacklist/outstandingtoken/",
-            "token_blacklist/blacklistedtoken/",
             "django_celery_beat/periodictask/",
             "django_celery_beat/periodictask/add/",
             "django_celery_beat/crontabschedule/",
@@ -1112,25 +1302,28 @@ class TestGroupAdministration(APITestCase):
         for page in pages:
             with self.subTest(page=page):
                 self.assertEqual(web.get(f"/api/admin/{page}").status_code, 403)
-        index = web.get("/api/admin/")
-        self.assertNotContains(index, "tokenproxy")
-        self.assertNotContains(index, "periodictask")
+        # nor are they listed on the index
+        listed = {
+            app["app_label"] for app in web.get("/api/admin/").context["app_list"]
+        }
+        self.assertNotIn("django_celery_beat", listed)
         web.force_login(self.superuser)
         for page in pages:
             with self.subTest(page=page, user="superuser"):
                 self.assertEqual(web.get(f"/api/admin/{page}").status_code, 200)
-        # whatever else those packages register is closed the same way
-        from ngen.admin import SuperuserOnlyAdmin
+        # whatever those packages register follows the rule of its kind
+        from ngen.admin import SuperuserOnlyAdmin, TokensWithinReachAdmin
         from ngen.admin_site import NgenAdminSite
 
         self.assertIsInstance(admin.site, NgenAdminSite)
+        rules = {
+            "authtoken": TokensWithinReachAdmin,
+            "token_blacklist": TokensWithinReachAdmin,
+            "django_celery_beat": SuperuserOnlyAdmin,
+        }
         for model, registered in admin.site._registry.items():
-            if model._meta.app_label in (
-                "authtoken",
-                "token_blacklist",
-                "django_celery_beat",
-            ):
-                self.assertIsInstance(registered, SuperuserOnlyAdmin, model)
+            if model._meta.app_label in rules:
+                self.assertIsInstance(registered, rules[model._meta.app_label], model)
 
 
 class TestOwnProfile(APITestCase):
