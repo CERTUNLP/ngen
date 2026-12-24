@@ -599,6 +599,28 @@ class TestSsoFlow(APITestCase):
         self.assertIn("#error=expired", response.url)
         self.assertNotIn(reverse("sso-login"), response.url)
 
+    def test_giving_up_forgets_the_cookie_of_the_login(self):
+        """
+        The login screen is the end of this attempt: its cookie is removed, on
+        the path it was set, so nothing of it is left for the next one
+        """
+        self.client.cookies["sso_state"] = "r_made-up"
+
+        response = self.client.get(
+            self.url_callback, {"code": "whatever", "state": "r_made-up"}
+        )
+
+        self.assertIn("#error=expired", response.url)
+        self.assertEqual(response.cookies["sso_state"].value, "")
+        self.assertEqual(response.cookies["sso_state"]["max-age"], 0)
+        self.assertEqual(response.cookies["sso_state"]["path"], self.url_callback)
+
+    @override_settings(OIDC_REDIRECT_URL="")
+    def test_without_a_frontend_to_go_back_to_the_error_is_answered_as_is(self):
+        response = self.client.get(self.url_callback, {"state": "whatever"})
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
     def test_a_callback_without_a_code_is_sent_back_to_the_login(self):
         response = self.client.get(self.url_callback, {"state": "whatever"})
 
@@ -653,3 +675,29 @@ class TestSsoFlow(APITestCase):
         self.assertNotIn("?code=", response.url)
         # And the code was exchanged with the proof that this login started it
         self.assertEqual(exchange.call_args.args[2], code_verifier)
+
+    @patch("ngen.views.sso.SsoCallbackView._verify_id_token")
+    @patch("ngen.views.sso.SsoCallbackView._get_jwks", return_value={})
+    @patch("ngen.views.sso.SsoCallbackView._get_userinfo", return_value={})
+    @patch("ngen.views.sso.SsoCallbackView._exchange_code")
+    def test_the_retry_logs_in_when_it_comes_back_right(
+        self, exchange, userinfo, jwks, verify
+    ):
+        """
+        The marker of the retry only stops a second restart: a retried login
+        that matches its cookie and its stored state is a login like any other
+        """
+        _, params = self.start(retry="1")
+        self.assertTrue(params["state"].startswith("r_"))
+        exchange.return_value = {"id_token": "token", "access_token": "access"}
+        verify.return_value = {"email": "ngen@ngen.com", "nonce": params["nonce"]}
+
+        response = self.client.get(
+            self.url_callback, {"code": "whatever", "state": params["state"]}
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_302_FOUND)
+        self.assertIn("#code=", response.url)
+        self.assertNotIn("#error=", response.url)
+        # The state is spent: the same callback cannot be played again
+        self.assertIsNone(cache.get(f"sso_state_{params['state']}"))
