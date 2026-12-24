@@ -46,7 +46,7 @@ class MediaView(APIView):
             # an image that may carry scripts: the policy keeps them from
             # running when the file is opened on its own
             response = FileResponse(
-                open(absolute, "rb"),
+                self.open(absolute),
                 content_type=media_file.content_type,
                 as_attachment=not media_file.is_image,
                 filename=media_file.download_name,
@@ -77,6 +77,14 @@ class MediaView(APIView):
         raise Http404
 
     @staticmethod
+    def open(absolute):
+        # A file removed since it was looked for is not found, like any other
+        try:
+            return open(absolute, "rb")
+        except OSError as error:
+            raise Http404 from error
+
+    @staticmethod
     def download(absolute, media_file):
         # Always as a download: an HTML evidence file must not run in the
         # browser with the origin of the api
@@ -90,7 +98,7 @@ class MediaView(APIView):
             )
         else:
             response = FileResponse(
-                open(absolute, "rb"),
+                MediaView.open(absolute),
                 content_type=media_file.content_type,
                 as_attachment=True,
                 filename=media_file.download_name,

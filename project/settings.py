@@ -211,7 +211,7 @@ REST_FRAMEWORK = {
         # worker while it lasts
         "media": os.environ.get("NGEN_THROTTLE_MEDIA", "60/min"),
     },
-    # An anonymous request is counted by address, see NUM_PROXIES below
+    # An anonymous request is counted by address, see NUM_PROXIES above
     "NUM_PROXIES": NUM_PROXIES,
 }
 
