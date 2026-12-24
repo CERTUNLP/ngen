@@ -363,6 +363,12 @@ class EmailClient:
         Only the report's own parts are read: the returned message may itself
         carry attached messages (or be a bounce), whose ids and failures are
         not this report's.
+
+        Limitation: only the standard format (RFC 3464 / RFC 6533) is
+        recognised. A bounce in a format of the server's own (qmail, some
+        Exchange and list-server notices) or a report wrapped inside another
+        message (e.g. by a gateway that adds a footer) is stored as a regular
+        inbound message: not threaded under the original, not flagged.
         """
         parsed = self.map_raw_email(getattr(message, "raw_email", "") or "")
         if parsed.get_content_type() != "multipart/report":
