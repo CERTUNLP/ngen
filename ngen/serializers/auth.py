@@ -1,8 +1,10 @@
 from django.contrib.auth.models import Group, Permission
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ObjectDoesNotExist
+from django.db.models import Q
+from django.utils import timezone
 from rest_framework import serializers
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.reverse import reverse
 from rest_framework.validators import UniqueValidator
 from rest_framework_simplejwt.exceptions import InvalidToken
@@ -10,9 +12,111 @@ from rest_framework_simplejwt.serializers import (
     TokenObtainPairSerializer,
     TokenRefreshSerializer,
 )
+from rest_framework_simplejwt.token_blacklist.models import (
+    BlacklistedToken,
+    OutstandingToken,
+)
 
 from ngen.models import User
+from ngen.tokens import SessionRefreshToken
 from .common.mixins import AuditSerializerMixin
+
+
+def permission_names(permissions):
+    """
+    The "app_label.codename" names of the given Permission objects.
+    """
+    return {
+        f"{app_label}.{codename}"
+        for app_label, codename in Permission.objects.filter(
+            pk__in=[permission.pk for permission in permissions]
+        ).values_list("content_type__app_label", "codename")
+    }
+
+
+def effective_permissions(user):
+    """
+    The names of the permissions the user holds, on their own and through
+    their groups. Read from the database and not from the backends, which
+    answer with none for an account that is not active: such an account
+    holds what it will have again the day it is opened.
+    """
+    return {
+        f"{app_label}.{codename}"
+        for app_label, codename in Permission.objects.filter(
+            Q(user=user) | Q(group__user=user)
+        ).values_list("content_type__app_label", "codename")
+    }
+
+
+def users_within_reach(actor):
+    """
+    The users the actor holds everything of, as a queryset: the ones
+    UserSerializer.within_reach answers for one by one. Nobody is beyond a
+    superuser; for anyone else a superuser is, and so is a staff member for
+    whoever is not one, and whoever has, on their own or through a group, a
+    permission the actor lacks.
+    """
+    users = User.objects.all()
+    if actor.is_superuser:
+        return users
+    # a closed account holds nothing while it is closed, as the backends say
+    held = (
+        Permission.objects.filter(Q(user=actor) | Q(group__user=actor))
+        if actor.is_active
+        else Permission.objects.none()
+    )
+    lacked = Permission.objects.exclude(pk__in=held.values("pk"))
+    beyond = (
+        Q(is_superuser=True)
+        | Q(user_permissions__in=lacked)
+        | Q(groups__permissions__in=lacked)
+    )
+    if not actor.is_staff:
+        beyond |= Q(is_staff=True)
+    return users.exclude(pk__in=User.objects.filter(beyond).values("pk"))
+
+
+def holds_all(actor, permissions):
+    """
+    Whether the actor holds every one of the given Permission objects, on
+    their own or through a group.
+    """
+    if actor is None:
+        return not permissions
+    return permission_names(permissions) <= set(actor.get_all_permissions())
+
+
+def current_session(request):
+    """
+    The jti of the refresh token of the session that made the request: the
+    ``sid`` claim of its access token. None when it cannot be told, as with
+    an access token minted before the claim existed, or with a request that
+    did not come with one (the refresh cookie never reaches these endpoints,
+    it is scoped to the token endpoint).
+    """
+    if request is None:
+        return None
+    auth = getattr(request, "auth", None)
+    sid = auth.get(SessionRefreshToken.SESSION_CLAIM) if hasattr(auth, "get") else None
+    return sid or None
+
+
+def revoke_tokens(user, request=None):
+    """
+    Take every live refresh token of the user out of circulation, so that a
+    session does not outlive the password it was opened with. The session of
+    the request itself is kept: whoever is changing the password is the one
+    holding it.
+    """
+    tokens = OutstandingToken.objects.filter(
+        user=user, expires_at__gt=timezone.now(), blacklistedtoken__isnull=True
+    )
+    current = current_session(request)
+    if current:
+        tokens = tokens.exclude(jti=current)
+    for token in tokens:
+        BlacklistedToken.objects.get_or_create(token=token)
 
 
 def password_validation(password):
@@ -96,6 +200,8 @@ class UserSerializer(serializers.HyperlinkedModelSerializer):
             "groups",
             "user_permissions",
         ]
+        # A credential: set through the api, never read back from it
+        extra_kwargs = {"api_key": {"write_only": True}}
 
     def get_history(self, obj):
         return reverse(
@@ -112,6 +218,78 @@ class UserSerializer(serializers.HyperlinkedModelSerializer):
             else:
                 rep["password"] = None
         return rep
+
+    def validate(self, attrs):
+        """
+        Nobody hands out what they do not hold. A superuser may do anything;
+        anyone else who administers users cannot touch a superuser account nor
+        make one, only a staff member makes another one, and a permission
+        can only be added by someone who holds it, a group by someone who
+        holds every permission it gives. Nor is a user who holds something
+        the actor does not edited at all: taking it away and then setting
+        their password would hand the account over. What counts is what is
+        held, not through which group: an administrator manages an analyst
+        without belonging to the group of the analysts.
+        """
+        attrs = super().validate(attrs)
+        request = self.context.get("request")
+        actor = getattr(request, "user", None)
+        if actor is not None and actor.is_superuser:
+            return attrs
+
+        if self.instance is not None and self.instance.is_superuser:
+            raise PermissionDenied("Only a superuser can edit a superuser.")
+        if (
+            self.instance is not None
+            and self.instance != actor
+            and not self.within_reach(self.instance, actor)
+        ):
+            raise PermissionDenied(
+                "You cannot edit a user with privileges you do not hold."
+            )
+
+        errors = {}
+        is_staff = getattr(actor, "is_staff", False)
+        for flag, allowed in (("is_superuser", False), ("is_staff", is_staff)):
+            already = self.instance is not None and getattr(self.instance, flag)
+            if attrs.get(flag) and not already and not allowed:
+                errors[flag] = "You cannot grant what you do not hold."
+
+        if "groups" in attrs:
+            current = set(self.instance.groups.all()) if self.instance else set()
+            added = set(attrs["groups"]) - current
+            given = Permission.objects.filter(group__in=added)
+            if added and not holds_all(actor, given):
+                errors["groups"] = "You can only add groups whose permissions you hold."
+
+        if "user_permissions" in attrs:
+            current = (
+                set(self.instance.user_permissions.all()) if self.instance else set()
+            )
+            added = set(attrs["user_permissions"]) - current
+            if not holds_all(actor, added):
+                errors["user_permissions"] = "You can only add permissions you hold."
+
+        if errors:
+            raise ValidationError(errors)
+        return attrs
+
+    @staticmethod
+    def within_reach(user, actor):
+        """
+        Whether the actor holds everything the user holds: the superuser
+        and staff flags, and every permission the user has, on their own or
+        through a group.
+        """
+        if actor is None:
+            return False
+        if actor.is_superuser:
+            return True
+        if user.is_superuser:
+            return False
+        if user.is_staff and not actor.is_staff:
+            return False
+        return effective_permissions(user) <= set(actor.get_all_permissions())
 
     def create(self, validated_data):
         groups_data = validated_data.pop("groups", None)
@@ -155,6 +333,10 @@ class UserSerializer(serializers.HyperlinkedModelSerializer):
             instance.groups.set(groups_data)
 
         instance.save()
+
+        # A new password or a closed account ends the sessions that are open
+        if password or not instance.is_active:
+            revoke_tokens(instance, self.context.get("request"))
         return instance
 
 
@@ -200,6 +382,7 @@ class UserProfileSerializer(AuditSerializerMixin):
             "is_superuser",
             "date_joined",
             "last_login",
+            "priority",
             "groups",
             "user_permissions",
         ]
@@ -225,7 +408,7 @@ class UserProfileSerializer(AuditSerializerMixin):
         return value
 
     def validate_new_password2(self, value):
-        if self.initial_data["new_password1"] != value:
+        if self.initial_data.get("new_password1") != value:
             raise serializers.ValidationError("The two password fields didn’t match.")
         return value
 
@@ -236,6 +419,8 @@ class UserProfileSerializer(AuditSerializerMixin):
             else:
                 setattr(instance, attr, value)
         instance.save()
+        if "new_password1" in validated_data:
+            revoke_tokens(instance, self.context.get("request"))
         return instance
 
 
@@ -249,6 +434,35 @@ class GroupSerializer(AuditSerializerMixin):
     class Meta:
         model = Group
         fields = "__all__"
+
+    def validate(self, attrs):
+        """
+        A group hands its permissions to its members, so the rule of the
+        users holds here too: only a superuser adds to a group a permission
+        they do not hold. Otherwise whoever edits groups would add to their
+        own whatever they lack. The ones the group already has are sent
+        back unchanged by the form and pass. Nor is a group that has a
+        permission the actor lacks edited at all: emptying it would leave
+        its members within the reach of the actor.
+        """
+        attrs = super().validate(attrs)
+        request = self.context.get("request")
+        actor = getattr(request, "user", None)
+        if actor is not None and actor.is_superuser:
+            return attrs
+        if self.instance is not None and not holds_all(
+            actor, self.instance.permissions.all()
+        ):
+            raise PermissionDenied(
+                "You cannot edit a group with permissions you do not hold."
+            )
+        if "permissions" in attrs:
+            current = set(self.instance.permissions.all()) if self.instance else set()
+            if not holds_all(actor, set(attrs["permissions"]) - current):
+                raise ValidationError(
+                    {"permissions": "You can only add permissions you hold."}
+                )
+        return attrs
 
 
 class GroupMinifiedSerializer(AuditSerializerMixin):
@@ -276,6 +490,7 @@ class UserMinifiedSerializer(AuditSerializerMixin):
 
 
 class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
+    token_class = SessionRefreshToken
 
     def validate(self, attrs):
         data = super().validate(attrs)
@@ -319,7 +534,23 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
         return data
 
 
-class CookieTokenRefreshSerializer(TokenRefreshSerializer):
+class SessionTokenRefreshSerializer(TokenRefreshSerializer):
+    """
+    The renewal of simplejwt, with the access token minted again after the
+    rotation of the refresh token: that way its sid claim names the session
+    that is live from now on, not the one that was just rotated.
+    """
+
+    token_class = SessionRefreshToken
+
+    def validate(self, attrs):
+        data = super().validate(attrs)
+        if "refresh" in data:
+            data["access"] = str(self.token_class(data["refresh"]).access_token)
+        return data
+
+
+class CookieTokenRefreshSerializer(SessionTokenRefreshSerializer):
     refresh = None
 
     def validate(self, attrs):

@@ -120,7 +120,9 @@ class AuditViewSet(viewsets.ReadOnlyModelViewSet):
         filters.OrderingFilter,
     ]
     filterset_class = AuditFilter
-    search_fields = ["object_repr", "changes"]
+    # Not the changes: a search over them would be a way of reading, letter
+    # by letter, a credential logged before it was left out of the log
+    search_fields = ["object_repr"]
     ordering_fields = ["timestamp", "action"]
     ordering = ["-timestamp"]
 

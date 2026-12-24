@@ -3,16 +3,18 @@ import os
 import shutil
 
 from PIL import Image
+from auditlog.models import LogEntry
 from constance import config
 from constance.signals import config_updated
 from django.conf import settings
+from django.contrib.contenttypes.models import ContentType
 from django.db.models.signals import m2m_changed, post_delete, post_save, pre_save
 from django.dispatch import receiver
 from django_celery_beat.models import PeriodicTask
 from django.core.cache import cache
 from rest_framework.authtoken.models import Token
 
-from ngen.models import ArtifactRelation
+from ngen.models import ArtifactRelation, redact_audit_changes
 
 import json
 
@@ -23,6 +25,20 @@ logger = logging.getLogger(__name__)
 def create_auth_token(sender, instance=None, created=False, **kwargs):
     if created:
         Token.objects.create(user=instance)
+
+
+@receiver(pre_save, sender=LogEntry)
+def hide_secrets_of_audit_entry(sender, instance=None, **kwargs):
+    """
+    The audit log masks a field by its first half and keeps the rest, which
+    of a password hash is the digest itself: an entry is written with the
+    hidden fields of its model redacted whole, so neither the database nor
+    the admin site hold what the api does not show.
+    """
+    if instance.content_type_id is None:
+        return
+    model = ContentType.objects.get_for_id(instance.content_type_id).model
+    instance.changes = redact_audit_changes(model, instance.changes)
 
 
 @receiver(post_save, sender=settings.AUTH_USER_MODEL)

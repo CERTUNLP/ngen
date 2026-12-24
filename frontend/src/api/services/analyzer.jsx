@@ -45,6 +45,15 @@ const postAnalyzer = (data) => {
     });
 };
 
+// What the api rejected the analyzer for, field by field, including the
+// fields of the config
+const rejectedBecause = (error) => {
+  const data = error?.response?.data;
+  if (!data || typeof data !== "object") return "";
+  const flatten = (value) => (value && typeof value === "object" ? Object.values(value).flatMap(flatten) : [value]);
+  return flatten(data).join(" ");
+};
+
 const putAnalyzer = (url, data) => {
   return apiInstance
     .put(url, data)
@@ -53,7 +62,8 @@ const putAnalyzer = (url, data) => {
       return response;
     })
     .catch((error) => {
-      setAlert(`No se pudo actualizar el analizador ${data.name}`, "error", "analyzer");
+      const reason = rejectedBecause(error);
+      setAlert(`No se pudo actualizar el analizador ${data.name}${reason ? `: ${reason}` : ""}`, "error", "analyzer");
       return Promise.reject(error);
     });
 };

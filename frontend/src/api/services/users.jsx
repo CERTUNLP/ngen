@@ -128,7 +128,8 @@ const putUser = (url, username, first_name, last_name, email, priority, is_activ
       return response;
     })
     .catch((error) => {
-      if (error.response.status === 400) {
+      // a 403 says why the edit is refused (a user beyond reach, a superuser)
+      if (error.response.status === 400 || error.response.status === 403) {
         const reason = rejectedBecause(error);
         if (reason) {
           messageError += `: ${reason}`;
