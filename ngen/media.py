@@ -12,8 +12,7 @@ folder, by paths the application builds, never the client.
 
 The links the API hands out carry a signature that expires, so that a file
 can be reached through a plain link, without the token sent on the API
-calls; a client that does send its credentials needs no signature, and
-that is how the frontend downloads a file.
+calls; a client that does send its credentials needs no signature.
 """
 
 import mimetypes

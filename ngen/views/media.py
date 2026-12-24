@@ -28,16 +28,17 @@ class MediaView(APIView):
     public files, the holder of a signed link, or a user whose credentials
     give access to the object the file belongs to. See ngen.media.
 
-    The frontend fetches a file with the token of the session, and that
-    token may have just expired: credentials that are not valid any more do
-    not hide a signature that is. Without one they are refused as anywhere
-    else (401), so the client renews its token and asks again; the answer is
-    the same whether the file exists or not.
+    The frontend fetches a file through its signed link, and its requests
+    carry the token of the session, which may have just expired: credentials
+    that are not valid any more do not hide a signature that is. Without one
+    they are refused as anywhere else (401), so the client renews its token
+    and asks again; the answer is the same whether the file exists or not.
     """
 
     permission_classes = [AllowAny]
     throttle_scope = "media"
     schema = None  # not part of the api of the objects
+    http_method_names = ["get", "head"]
 
     def perform_authentication(self, request):
         # Not refused yet: get() decides, once it knows about the signature
@@ -75,7 +76,7 @@ class MediaView(APIView):
             return self.download(absolute, media_file)
         failed = getattr(request, "failed_authentication", None)
         if failed is not None and not media_file.is_in_public_folder:
-            # Before looking at the file, so that it says nothing about it
+            # Whether the file is there or not: the answer says nothing of it
             raise failed
         if absolute is None:
             raise Http404
