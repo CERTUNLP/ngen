@@ -64,16 +64,15 @@ class TestTheGroupsOfTheFixture(APITestCase):
 
     fixtures = FIXTURES + ["group.json"]
 
-    def test_a_network_admin_identifies_the_address_of_a_form(self):
-        # The event and network forms identify what is typed in the address
-        # field through this endpoint, the network admin ones as well
+    def test_a_network_admin_does_not_identify_addresses(self):
+        # Only the forms that create and edit events, networks and templates
+        # call this endpoint, and a network admin has none of them
         user = member_of("Network Admin", "netadmin")
-        self.assertTrue(user.has_perm("ngen.use_stringidentifier"))
+        self.assertFalse(user.has_perm("ngen.use_stringidentifier"))
         response = client_for(user).post(
             "/api/stringidentifier/", {"input_string": "10.1.2.3"}
         )
-        self.assertEqual(response.status_code, 201)
-        self.assertEqual(response.data["artifact_type"], "IP")
+        self.assertEqual(response.status_code, 403)
 
     def test_an_analist_identifies_the_address_of_a_form(self):
         response = client_for(member_of("Analist", "analist")).post(
@@ -316,9 +315,9 @@ class TestNetworkAdminEvidence(APITestCase):
 
 class TestNetworkAdminMergedEvents(APITestCase):
     """
-    What a network admin sees of merged events: theirs, and the children of
-    theirs that are theirs as well. Being the contact of a child does not
-    open the parent.
+    What a network admin sees of merged events, as it is on develop: the
+    events of their networks, whether parents or children. Being the contact
+    of a child does not open a parent of another network.
     """
 
     fixtures = FIXTURES

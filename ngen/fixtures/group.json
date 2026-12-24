@@ -2623,11 +2623,6 @@
     "name": "Network Admin",
     "permissions": [
       [
-        "use_stringidentifier",
-        "ngen",
-        "custompermissionsupport"
-      ],
-      [
         "view_group",
         "auth",
         "group"

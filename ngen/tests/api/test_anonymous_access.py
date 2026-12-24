@@ -307,7 +307,7 @@ class TestPermissionsNowCheckedAreGranted(TestCase):
         direct = user_with("direct", "change_network")
         retester = user_with("retester", "can_retest_event")
         reader = user_with("reader", "view_event")
-        # the network admin forms identify addresses as well
+        # a network admin has no form that identifies addresses
         network_admins = Group.objects.create(name="network admins")
         network_admins.permissions.set([perm("change_network_network_admin")])
         reports = user_with("reports", "add_event_network_admin")
@@ -324,8 +324,8 @@ class TestPermissionsNowCheckedAreGranted(TestCase):
         self.assertTrue(grouped.has_perm("ngen.use_stringidentifier"))
         self.assertTrue(direct.user_permissions.filter(pk=identify.pk).exists())
         self.assertFalse(reader.has_perm("ngen.use_stringidentifier"))
-        self.assertTrue(network_admins.permissions.filter(pk=identify.pk).exists())
-        self.assertTrue(reports.has_perm("ngen.use_stringidentifier"))
+        self.assertFalse(network_admins.permissions.filter(pk=identify.pk).exists())
+        self.assertFalse(reports.has_perm("ngen.use_stringidentifier"))
         # whoever retests reads the results and the mappings the card offers
         self.assertTrue(retester.has_perm("ngen.view_eventanalysis"))
         self.assertTrue(retester.has_perm("ngen.view_analyzermapping"))

@@ -57,8 +57,9 @@ def grant_permissions_now_checked(apps, schema_editor):
     """
     Two endpoints the interface calls started asking for a permission:
     /api/stringidentifier/ for use_stringidentifier, called by the event,
-    network and case template forms to identify an address (the network
-    admin ones included), and /api/eventanalysis/ for view_eventanalysis,
+    network and case template forms to identify an address (not by a
+    network admin, who has no such form), and /api/eventanalysis/ for
+    view_eventanalysis,
     read by whoever retests. The card of the retests also lists the analyzer
     mappings to offer, so whoever retests is granted view_analyzermapping as
     well: without it the card was not shown to them. The roles of a running
@@ -115,10 +116,6 @@ def grant_permissions_now_checked(apps, schema_editor):
             "change_network",
             "add_casetemplate",
             "change_casetemplate",
-            "add_event_network_admin",
-            "change_event_network_admin",
-            "add_network_network_admin",
-            "change_network_network_admin",
         ],
     )
     grant("view_eventanalysis", ["can_retest_event", "add_eventanalysis"])
