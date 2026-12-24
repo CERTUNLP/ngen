@@ -4,6 +4,7 @@ from importlib import import_module
 from io import StringIO
 from types import SimpleNamespace
 
+from constance.test import override_config
 from django.apps import apps
 from django.conf import settings
 from django.contrib.auth.models import Group, Permission
@@ -153,7 +154,7 @@ class NetworkAdminTestCase(APITestCase):
         cls.other_evidence = cls.create_evidence(cls.other_event, "other")
 
     @classmethod
-    def create_event(cls, address=None, domain=None):
+    def create_event(cls, address=None, domain=None, avoid_auto_merge=True):
         return Event.objects.create(
             cidr=address,
             domain=domain,
@@ -163,7 +164,7 @@ class NetworkAdminTestCase(APITestCase):
             priority=Priority.objects.get(slug="high"),
             reporter=cls.admin,
             date=timezone.now(),
-            avoid_auto_merge=True,
+            avoid_auto_merge=avoid_auto_merge,
         )
 
     @classmethod
@@ -300,14 +301,21 @@ class NetworkAdminTestCase(APITestCase):
             [f"http://testserver{NETWORK_ADMIN}case/{self.mixed_case.id}/"],
         )
 
-    def test_cases_merged_across_networks_are_not_told(self):
-        # A merge may cross networks: the parent of a visible case may hold
-        # only events of another network, and so may a child
+    def test_merged_cases_are_told_downwards_and_not_upwards(self):
+        # Seeing a child does not give the parent: a case of theirs merged
+        # into one that holds only events of another network
         Case.objects.filter(pk=self.mixed_case.pk).update(parent=self.other_case)
         response = self.client.get(self.url(f"case/{self.mixed_case.id}/"))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertIsNone(response.data["parent"])
+        self.assertEqual(
+            self.client.get(self.url(f"case/{self.other_case.id}/")).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
 
+        # The cases merged into one of theirs are theirs to read, whatever
+        # they hold: of the events of other networks nothing is told. Set
+        # with update(), so the children keep events a merge would have moved
         Case.objects.filter(pk=self.mixed_case.pk).update(parent=None)
         Case.objects.filter(pk__in=[self.mixed_case.pk, self.other_case.pk]).update(
             parent=self.own_case
@@ -315,9 +323,160 @@ class NetworkAdminTestCase(APITestCase):
         response = self.client.get(self.url(f"case/{self.own_case.id}/"))
         self.assertEqual(
             response.data["children"],
-            [f"http://testserver{NETWORK_ADMIN}case/{self.mixed_case.id}/"],
+            [
+                f"http://testserver{NETWORK_ADMIN}case/{self.mixed_case.id}/",
+                f"http://testserver{NETWORK_ADMIN}case/{self.other_case.id}/",
+            ],
         )
-        self.assertNotIn(f"case/{self.other_case.id}/", str(response.data))
+        child = self.client.get(self.url(f"case/{self.other_case.id}/"))
+        self.assertEqual(child.status_code, status.HTTP_200_OK)
+        self.assertEqual(child.data["events"], [])
+        self.assertEqual(child.data["evidence_events"], [])
+        self.assertEqual(
+            child.data["parent"],
+            f"http://testserver{NETWORK_ADMIN}case/{self.own_case.id}/",
+        )
+        self.assertEqual(
+            self.client.get(self.url(f"event/{self.other_event_2.id}/")).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+    def test_the_cases_merged_into_their_case_are_theirs(self):
+        # A merge as the model does it: the events of the child move to the
+        # parent, and the child is left with none
+        self.other_case.parent = self.own_case
+        self.other_case.save()
+        self.assertEqual(self.other_case.events.count(), 0)
+        self.assertEqual(self.own_case.events.count(), 3)
+
+        parent = self.client.get(self.url(f"case/{self.own_case.id}/")).data
+        self.assertEqual(
+            parent["children"],
+            [f"http://testserver{NETWORK_ADMIN}case/{self.other_case.id}/"],
+        )
+        # the event that came with the merged case is of another network
+        self.assertEqual(
+            sorted(parent["events"]),
+            sorted(
+                f"http://testserver{NETWORK_ADMIN}event/{e.id}/"
+                for e in self.own_events[:2]
+            ),
+        )
+        child = self.client.get(self.url(f"case/{self.other_case.id}/"))
+        self.assertEqual(child.status_code, status.HTTP_200_OK)
+        self.assertEqual(child.data["events"], [])
+        self.assertEqual(
+            child.data["parent"],
+            f"http://testserver{NETWORK_ADMIN}case/{self.own_case.id}/",
+        )
+        listed = self.client.get(self.url("case/")).data
+        self.assertEqual(listed["count"], 3)
+        # and so is the evidence added to the merged case afterwards
+        evidence = Evidence.objects.create(
+            file=SimpleUploadedFile("merged.txt", b"merged case evidence"),
+            content_type=ContentType.objects.get_for_model(Case),
+            object_id=self.other_case.id,
+        )
+        link = f"http://testserver{NETWORK_ADMIN}evidence/{evidence.id}/"
+        child = self.client.get(self.url(f"case/{self.other_case.id}/")).data
+        self.assertEqual(child["evidence"], [link])
+        detail = self.client.get(self.url(f"evidence/{evidence.id}/"))
+        self.assertEqual(detail.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            detail.data["related"],
+            f"http://testserver{NETWORK_ADMIN}case/{self.other_case.id}/",
+        )
+        self.assertIn(
+            link,
+            [e["url"] for e in self.client.get(self.url("evidence/")).data["results"]],
+        )
+        merged_out = self.client.get(self.url("case/"), {"parent__isnull": "true"})
+        self.assertEqual(merged_out.data["count"], 2)
+        self.assertEqual(
+            self.client.get(self.url(f"event/{self.other_event_2.id}/")).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+    def test_their_case_merged_into_the_case_of_others_makes_it_shared(self):
+        # The other way round: their event moves to the case of another
+        # network, which they now see as any shared case, with their event only
+        own_event = self.create_event("10.10.1.9")
+        own_event.refresh_from_db()
+        state = State.objects.get(slug="initial")
+        single = self.create_case("single", state, [own_event])
+        single.parent = self.other_case
+        single.save()
+
+        shared = self.client.get(self.url(f"case/{self.other_case.id}/"))
+        self.assertEqual(shared.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            shared.data["events"],
+            [f"http://testserver{NETWORK_ADMIN}event/{own_event.id}/"],
+        )
+        self.assertEqual(
+            shared.data["children"],
+            [f"http://testserver{NETWORK_ADMIN}case/{single.id}/"],
+        )
+        self.assertNotIn(f"event/{self.other_event_2.id}/", str(shared.data))
+
+    @override_config(
+        AUTO_MERGE_EVENTS=True,
+        AUTO_MERGE_BY_FEED=False,
+        AUTO_MERGE_TIME_WINDOW_MINUTES=0,
+    )
+    def test_the_occurrences_merged_into_their_event_are_theirs(self):
+        # The merge of events groups occurrences: the oldest is the parent of
+        # the similar ones that follow, one level deep
+        first = self.create_event("10.10.7.7", avoid_auto_merge=False)
+        occurrences = [
+            self.create_event("10.10.7.7", avoid_auto_merge=False) for _ in range(2)
+        ]
+        for occurrence in occurrences:
+            occurrence.refresh_from_db()
+            self.assertEqual(occurrence.parent_id, first.id)
+
+        parent = self.client.get(self.url(f"event/{first.id}/"))
+        self.assertEqual(parent.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            sorted(parent.data["children"]),
+            sorted(
+                f"http://testserver{NETWORK_ADMIN}event/{o.id}/" for o in occurrences
+            ),
+        )
+        for occurrence in occurrences:
+            child = self.client.get(self.url(f"event/{occurrence.id}/"))
+            self.assertEqual(child.status_code, status.HTTP_200_OK)
+            self.assertEqual(
+                child.data["parent"],
+                f"http://testserver{NETWORK_ADMIN}event/{first.id}/",
+            )
+            self.assertEqual(child.data["children"], [])
+
+    def test_a_shared_case_tells_that_there_are_other_events_and_nothing_of_them(
+        self,
+    ):
+        # That the case holds events of others is no secret; what they are is
+        other = self.other_event
+        case = self.client.get(self.url(f"case/{self.mixed_case.id}/"))
+        self.assertEqual(case.status_code, status.HTTP_200_OK)
+        told = str(case.data)
+        for secret in ("192.168.1.1", str(other.uuid), f"event/{other.id}/"):
+            self.assertNotIn(secret, told)
+        self.assertNotIn(f"evidence/{self.other_evidence.id}/", told)
+        for path in [f"event/{other.id}/", f"evidence/{self.other_evidence.id}/"]:
+            self.assertEqual(
+                self.client.get(self.url(path)).status_code,
+                status.HTTP_404_NOT_FOUND,
+            )
+        of_the_case = self.client.get(self.url("event/"), {"case": self.mixed_case.id})
+        self.assertEqual(
+            [e["uuid"] for e in of_the_case.data["results"]],
+            [str(self.own_events[2].uuid)],
+        )
+        for params in ({"search": "192.168.1.1"}, {"cidr": "192.168.1.1/32"}):
+            self.assertEqual(
+                self.client.get(self.url("event/"), params).data["count"], 0
+            )
 
     def test_events_merged_across_networks_are_not_told(self):
         own, own_2, own_3 = self.own_events
@@ -701,6 +860,41 @@ class NetworkAdminTestCase(APITestCase):
         )
 
     # Not writing, not reading the rest
+
+    def test_cannot_delete_or_create_events_nor_delete_evidence(self):
+        events = Event.objects.count()
+        evidence = Evidence.objects.count()
+        refused = (status.HTTP_403_FORBIDDEN, status.HTTP_405_METHOD_NOT_ALLOWED)
+        # one by one, which is how the interface deletes many at once
+        for event in self.own_events:
+            for base in (NETWORK_ADMIN, "/api/"):
+                with self.subTest(event=event.id, base=base):
+                    response = self.client.delete(f"{base}event/{event.id}/")
+                    self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        # nor the list as a whole, with or without a selection
+        for base in (NETWORK_ADMIN, "/api/"):
+            for query in ("", f"?id={self.own_events[0].id}"):
+                with self.subTest(base=base, query=query):
+                    response = self.client.delete(f"{base}event/{query}")
+                    self.assertIn(response.status_code, refused)
+        for base in (NETWORK_ADMIN, "/api/"):
+            with self.subTest(base=base):
+                response = self.client.delete(f"{base}evidence/{self.own_evidence.id}/")
+                self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+                response = self.client.post(
+                    f"{base}event/",
+                    {
+                        "address_value": "10.10.9.9",
+                        "taxonomy": "copyright",
+                        "feed": "csirtamericas",
+                        "tlp": "green",
+                        "priority": "high",
+                    },
+                    format="json",
+                )
+                self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(Event.objects.count(), events)
+        self.assertEqual(Evidence.objects.count(), evidence)
 
     def test_cannot_add_or_edit_evidence(self):
         # Neither through the evidence endpoint nor with the files of an
