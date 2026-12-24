@@ -15,15 +15,6 @@ class BaseAnalyzerAdapter:
         self.analyzer = analyzer
         self.config = analyzer.config
 
-    @classmethod
-    def destination(cls, config):
-        """
-        Where the credentials of the given config are sent. Two configs with
-        the same destination may share a stored credential; subclasses that
-        build their url from more than the host say so here.
-        """
-        return str(config.get("host") or "")
-
     def validate_config(self):
         """
         Validate that all required CONFIG_FIELDS are present in self.config.

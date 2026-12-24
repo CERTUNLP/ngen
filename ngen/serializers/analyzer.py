@@ -1,14 +1,12 @@
 from rest_framework import serializers
 
 from ngen import models
-from ngen.analyzers.registry import (
-    ADAPTER_REGISTRY,
-    ANALYZER_TYPE_CHOICES,
-    get_config_schema,
-)
+from ngen.analyzers.registry import get_config_schema, ANALYZER_TYPE_CHOICES
 from ngen.serializers.common.mixins import AuditSerializerMixin
 
 SENSITIVE_MASK = "******"
+# Where the credentials of an analyzer are sent
+CONNECTION_FIELDS = ("host", "port", "ssl")
 
 
 def sensitive_fields(analyzer_type):
@@ -65,10 +63,10 @@ class AnalyzerSerializer(AuditSerializerMixin):
             )
             # nor for a credential that would now travel somewhere else:
             # pointing the analyzer at another host is a way of reading it
-            adapter = ADAPTER_REGISTRY[analyzer_type]
-            moved = stored is not None and adapter.destination(
-                config
-            ) != adapter.destination(stored)
+            moved = stored is not None and any(
+                str(config.get(field) or "") != str(stored.get(field) or "")
+                for field in CONNECTION_FIELDS
+            )
             for field in sensitive_fields(analyzer_type):
                 if config.get(field) != SENSITIVE_MASK:
                     continue
