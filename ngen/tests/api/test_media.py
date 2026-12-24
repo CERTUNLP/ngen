@@ -432,6 +432,33 @@ class MediaTestCase(APITestCase):
             self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
         self.assertEqual(answers[1].data["code"], "token_not_valid")
         self.assertEqual(answers[1].data, answers[3].data)
+        # the other kind of token the api takes
+        client.credentials(HTTP_AUTHORIZATION="Token not-a-token")
+        for name in [self.own_evidence.file.name, "evidence/Event/1/none.txt"]:
+            response = client.get(self.media_url(name))
+            self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        # what is under the public folder is found or not, nothing else
+        for name in ["none.png", "../" + self.own_evidence.file.name]:
+            response = client.get(
+                self.media_url(f"{settings.CONSTANCE_FILE_ROOT}/{name}")
+            )
+            self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_a_file_is_only_read(self):
+        own = self.media_url(self.own_evidence.file.name)
+        signed = (
+            f"{own}?{media.SIGNATURE_PARAM}={media.sign(self.own_evidence.file.name)}"
+        )
+        client = self.client_for("ngen")
+        for method in ["options", "post", "put", "patch", "delete"]:
+            with self.subTest(method=method):
+                response = getattr(client, method)(signed)
+                self.assertEqual(
+                    response.status_code, status.HTTP_405_METHOD_NOT_ALLOWED
+                )
+        self.assertTrue(
+            os.path.isfile(os.path.join(self.media_root, self.own_evidence.file.name))
+        )
 
     def test_an_expired_signature_falls_back_to_the_credentials(self):
         own = self.media_url(self.own_evidence.file.name)
