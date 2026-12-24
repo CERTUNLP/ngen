@@ -92,9 +92,14 @@ The migration `0040_network_admin_group_permissions` repairs the "Network Admin"
 - revoked: `delete_event_network_admin`, `change_network_network_admin`, `change_taxonomy`, `delete_taxonomy`, `add_edge`, `add_artifact`, `view_emailmessage`, `view_group`, `view_permission`, `view_minified_user`, `view_minified_case`, `view_minified_artifact` and the four of `communicationchanneltyperelation`;
 - granted: `view_event_network_admin`, `view_evidence_network_admin`, `view_network_network_admin`, `view_networkentity_network_admin`, `view_contact_network_admin`, `view_minified_state` and `view_minified_tag`.
 
-A revoked permission that an administrator does want the group to hold (it cannot be told apart from the one shipped by mistake) has to be granted again after upgrading. If the group was renamed, or the installation is older than the release that shipped that group (its groups were loaded from permission ids, which meant different permissions on each installation), review it by hand with the commands below.
+A revoked permission that an administrator does want the group to hold (it cannot be told apart from the one shipped by mistake) has to be granted again after upgrading.
 
-To compare the groups of an installation with the ones shipped, and to bring them in line:
+Two cases are left to review by hand, in the admin site, against the "Network Admin" entry of `ngen/fixtures/group.json`:
+
+- the group was renamed: the migration looks for it by its name and leaves it as it is;
+- the installation is older than the fixture written with permission names: its groups were loaded from permission ids, which meant different permissions on each installation. The migration runs there too, but the group may hold other permissions it should not.
+
+To compare the shipped groups of an installation with the fixture, and to bring them in line (the groups are looked up by their name: one that was renamed or deleted is created again):
 
 ```bash
 python manage.py syncgroups --dry-run                           # what the shipped groups are missing

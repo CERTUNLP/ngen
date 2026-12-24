@@ -497,6 +497,38 @@ class NetworkAdminTestCase(APITestCase):
         )
         self.assertEqual(response.data["count"], 2)
 
+    def test_the_answer_to_an_update_shows_only_their_networks(self):
+        # Should someone be granted the permission to change: the answer is
+        # serialized without what the view prefetched for the reading
+        self.user.user_permissions.add(
+            *Permission.objects.filter(
+                codename__in=[
+                    "change_contact_network_admin",
+                    "change_networkentity_network_admin",
+                ]
+            )
+        )
+        foreign_network = Network.objects.create(
+            cidr="172.16.0.0/16", network_entity=self.entity
+        )
+        foreign_network.contacts.add(self.other_contact)
+        # the other contact is shared: on a network of theirs as well
+        self.network.contacts.add(self.other_contact)
+        own = [f"http://testserver{NETWORK_ADMIN}network/{self.network.id}/"]
+        for path in [
+            f"contact/{self.other_contact.id}/",
+            f"networkentity/{self.entity.id}/",
+        ]:
+            with self.subTest(path=path):
+                self.assertEqual(self.client.get(self.url(path)).data["networks"], own)
+                response = self.client.patch(
+                    self.url(path), {"name": "renamed"}, format="json"
+                )
+                self.assertEqual(
+                    response.status_code, status.HTTP_200_OK, response.data
+                )
+                self.assertEqual(response.data["networks"], own)
+
     def test_a_shared_case_shows_only_their_events(self):
         response = self.client.get(self.url(f"case/{self.mixed_case.id}/"))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
@@ -555,7 +587,7 @@ class NetworkAdminTestCase(APITestCase):
             f"network/{self.network.id}/": ["history"],
             f"networkentity/{self.entity.id}/": ["history"],
             f"contact/{self.contact.id}/": ["history", "last_check"],
-            f"evidence/{self.own_evidence.id}/": [],
+            f"evidence/{self.own_evidence.id}/": ["history"],
         }
         # besides theirs and the catalogs, the file of an evidence
         allowed = tuple(
@@ -593,7 +625,25 @@ class NetworkAdminTestCase(APITestCase):
         Network.objects.filter(pk__in=[own_child.pk, foreign_child.pk]).update(
             parent=self.network
         )
+        # two more of another contact, and a second contact on their child
+        for cidr in ("10.10.201.0/24", "10.10.202.0/24"):
+            more = Network.objects.create(cidr=cidr, network_entity=self.other_entity)
+            more.contacts.add(self.other_contact)
+            Network.objects.filter(pk=more.pk).update(parent=self.network)
+        own_child.contacts.add(self.other_contact)
         admin = self.client_for("ngen", "ngen")
+
+        def ordered(ordering):
+            response = self.client.get(self.url("network/"), {"ordering": ordering})
+            return [
+                int(r["url"].rstrip("/").split("/")[-1])
+                for r in response.data["results"]
+            ]
+
+        # the count of contacts is the count of contacts: one against two,
+        # however many children of others hang from the first
+        self.assertEqual(ordered("-contact_count"), [own_child.id, self.network.id])
+        self.assertEqual(ordered("contact_count"), [self.network.id, own_child.id])
 
         def found(client, base, **params):
             response = client.get(base, params)
@@ -1183,17 +1233,20 @@ class NetworkAdminGroupMigrationTestCase(TestCase):
         self.migrate()
         self.assertEqual(self.codenames(group), NETWORK_ADMIN_PERMISSIONS)
 
-    def test_the_migration_runs_on_an_installation_several_releases_behind(self):
-        # The migration as migrate runs it, with the historical models: back
-        # to the one before, the old group, a permission that is not there yet
-        executor = MigrationExecutor(connection)
-        executor.migrate([("ngen", "0039_widen_email_message_ids")])
+    def test_the_migration_runs_with_the_historical_models(self):
+        # As migrate runs it: with the models of the migration, not the
+        # current ones, on the old group and a permission not there yet. The
+        # schema is not moved, later migrations may not be reversible
         group = self.group_with("Network Admin", self.OLD | {"view_minified_contact"})
         custom = self.group_with("Network Admin of the campus", self.OLD)
         Permission.objects.filter(codename="view_minified_tag").delete()
 
-        executor = MigrationExecutor(connection)
-        executor.migrate([("ngen", "0040_network_admin_group_permissions")])
+        state = MigrationExecutor(connection).loader.project_state(
+            ("ngen", "0040_network_admin_group_permissions")
+        )
+        self.migration.repair_network_admin_group(
+            state.apps, SimpleNamespace(connection=connection)
+        )
 
         self.assertEqual(
             self.codenames(group),
