@@ -95,6 +95,17 @@ class TestTheGroupsOfTheFixture(APITestCase):
         self.assertEqual(client.get("/api/eventanalysis/").status_code, 200)
         self.assertEqual(client.get("/api/analyzermapping/").status_code, 200)
 
+    def test_no_permission_to_write_evidence_as_a_network_admin_is_left(self):
+        # Only reading it is a permission: nothing would ask for the others
+        self.assertEqual(
+            list(
+                Permission.objects.filter(
+                    codename__contains="evidence_network_admin"
+                ).values_list("codename", flat=True)
+            ),
+            ["view_evidence_network_admin"],
+        )
+
     def test_a_network_admin_does_not_reach_the_retests(self):
         client = client_for(member_of("Network Admin", "netadmin"))
         self.assertEqual(client.get("/api/eventanalysis/").status_code, 403)
@@ -104,8 +115,9 @@ class TestTheGroupsOfTheFixture(APITestCase):
 class TestNetworkAdminEvidence(APITestCase):
     """
     A network admin reads the evidence of their events and cases. They do not
-    add or edit it, whatever network admin permissions their role holds: not
-    through the evidence endpoint, not as files sent with an event or a case.
+    add, edit or delete it, whatever network admin permissions their role
+    holds: not through the evidence endpoint, not as files sent with an event
+    or a case.
     """
 
     fixtures = FIXTURES + ["group.json"]
@@ -198,6 +210,23 @@ class TestNetworkAdminEvidence(APITestCase):
         self.assertEqual(self.evidence.original_filename, "own.txt")
         self.assertNoNewEvidence()
 
+    def test_they_cannot_delete_evidence(self):
+        url = f"{NETWORK_ADMIN}evidence/{self.evidence.id}/"
+        self.assertEqual(self.client.delete(url).status_code, 403)
+        # nor through the analyst endpoint, which is not theirs
+        response = self.client.delete(f"/api/evidence/{self.evidence.id}/")
+        self.assertEqual(response.status_code, 403)
+        # not a matter of role: the method is not listed in the view
+        superuser = client_for(User.objects.get(username="ngen"))
+        self.assertEqual(superuser.delete(url).status_code, 403)
+        self.assertTrue(Evidence.objects.filter(pk=self.evidence.pk).exists())
+
+    def test_an_analist_still_deletes_evidence(self):
+        client = client_for(member_of("Analist", "analist"))
+        response = client.delete(f"/api/evidence/{self.evidence.id}/")
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(Evidence.objects.filter(pk=self.evidence.pk).exists())
+
     def test_not_even_a_superuser_adds_evidence_through_that_endpoint(self):
         # The methods are not listed in the view: it is not a matter of role
         client = client_for(User.objects.get(username="ngen"))
@@ -278,3 +307,85 @@ class TestNetworkAdminEvidence(APITestCase):
                 )
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(Evidence.objects.count(), count + 1)
+
+
+class TestNetworkAdminMergedEvents(APITestCase):
+    """
+    What a network admin sees of merged events: theirs, and the children of
+    theirs that are theirs as well. Being the contact of a child does not
+    open the parent.
+    """
+
+    fixtures = FIXTURES
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user(
+            username="netadmin", email="netadmin@ngen.test", password="Secret1!x"
+        )
+        cls.user.user_permissions.set(
+            Permission.objects.filter(
+                content_type__app_label="ngen", codename__endswith="_network_admin"
+            )
+        )
+        contact = Contact.objects.create(
+            name="Net admin", username="netadmin@ngen.test", type="email"
+        )
+        contact.users.add(cls.user)
+        network = Network.objects.create(cidr="10.77.0.0/16", type="internal")
+        network.contacts.add(contact)
+        Network.objects.create(cidr="10.88.0.0/16", type="internal")
+
+        cls.own_parent = cls.event("10.77.1.1/32")
+        cls.own_child = cls.event("10.77.1.2/32", parent=cls.own_parent)
+        cls.foreign_parent = cls.event("10.88.1.1/32")
+        cls.child_of_foreign = cls.event("10.77.2.2/32", parent=cls.foreign_parent)
+
+    @staticmethod
+    def event(cidr, parent=None):
+        event = Event.objects.create(
+            cidr=cidr,
+            taxonomy=Taxonomy.objects.get(slug="copyright"),
+            feed=Feed.objects.get(slug="csirtamericas"),
+            tlp=Tlp.objects.get(slug="green"),
+            priority=Priority.objects.get(slug="high"),
+            reporter=User.objects.get(username="ngen"),
+        )
+        if parent is not None:
+            event.parent = parent
+            event.save()
+        return event
+
+    def setUp(self):
+        self.client = client_for(User.objects.get(pk=self.user.pk))
+
+    def url(self, event):
+        return f"{NETWORK_ADMIN}event/{event.id}/"
+
+    def test_they_see_their_event_and_its_children(self):
+        response = self.client.get(self.url(self.own_parent))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.data["children"],
+            [f"http://testserver{self.url(self.own_child)}"],
+        )
+        self.assertEqual(self.client.get(self.url(self.own_child)).status_code, 200)
+
+    def test_seeing_a_child_does_not_open_its_parent(self):
+        self.assertEqual(
+            self.client.get(self.url(self.child_of_foreign)).status_code, 200
+        )
+        self.assertEqual(
+            self.client.get(self.url(self.foreign_parent)).status_code, 404
+        )
+
+    def test_the_list_has_their_events_and_not_the_parent_of_another_network(self):
+        response = self.client.get(f"{NETWORK_ADMIN}event/", {"page_size": 100})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            sorted(result["url"] for result in response.data["results"]),
+            sorted(
+                f"http://testserver{self.url(event)}"
+                for event in (self.own_parent, self.own_child, self.child_of_foreign)
+            ),
+        )

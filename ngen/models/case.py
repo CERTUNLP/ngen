@@ -1012,10 +1012,9 @@ class Evidence(AuditModelMixin, ValidationModelMixin):
     class Meta:
         db_table = "evidence"
         permissions = [
+            # Only to read it: a network admin does not add, edit or delete
+            # evidence, so there is no permission to grant for that
             ("view_evidence_network_admin", "Can view evidence as network admin"),
-            ("add_evidence_network_admin", "Can add evidence as network admin"),
-            ("change_evidence_network_admin", "Can change evidence as network admin"),
-            ("delete_evidence_network_admin", "Can delete evidence as network admin"),
         ]
 
     def get_related(self):

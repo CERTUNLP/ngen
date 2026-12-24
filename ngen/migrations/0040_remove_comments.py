@@ -125,6 +125,26 @@ def grant_permissions_now_checked(apps, schema_editor):
     grant("view_analyzermapping", ["can_retest_event", "add_eventanalysis"])
 
 
+def remove_evidence_permissions_without_effect(apps, schema_editor):
+    """
+    A network admin only reads evidence: nothing asks any more for the
+    permissions to add, change or delete it as a network admin, and the
+    model no longer declares them. They go, and with them the grants to the
+    groups and users that held them, so that no role shows a permission
+    that opens nothing.
+    """
+    Permission = apps.get_model("auth", "Permission")
+    Permission.objects.filter(
+        content_type__app_label="ngen",
+        content_type__model="evidence",
+        codename__in=[
+            "add_evidence_network_admin",
+            "change_evidence_network_admin",
+            "delete_evidence_network_admin",
+        ],
+    ).delete()
+
+
 class Migration(migrations.Migration):
 
     dependencies = [
@@ -135,4 +155,18 @@ class Migration(migrations.Migration):
     operations = [
         migrations.RunPython(drop_comment_tables, migrations.RunPython.noop),
         migrations.RunPython(grant_permissions_now_checked, migrations.RunPython.noop),
+        migrations.AlterModelOptions(
+            name="evidence",
+            options={
+                "permissions": [
+                    (
+                        "view_evidence_network_admin",
+                        "Can view evidence as network admin",
+                    )
+                ]
+            },
+        ),
+        migrations.RunPython(
+            remove_evidence_permissions_without_effect, migrations.RunPython.noop
+        ),
     ]

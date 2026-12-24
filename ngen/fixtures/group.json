@@ -786,27 +786,12 @@
         "evidence"
       ],
       [
-        "add_evidence_network_admin",
-        "ngen",
-        "evidence"
-      ],
-      [
         "change_evidence",
         "ngen",
         "evidence"
       ],
       [
-        "change_evidence_network_admin",
-        "ngen",
-        "evidence"
-      ],
-      [
         "delete_evidence",
-        "ngen",
-        "evidence"
-      ],
-      [
-        "delete_evidence_network_admin",
         "ngen",
         "evidence"
       ],
@@ -1920,27 +1905,12 @@
         "evidence"
       ],
       [
-        "add_evidence_network_admin",
-        "ngen",
-        "evidence"
-      ],
-      [
         "change_evidence",
         "ngen",
         "evidence"
       ],
       [
-        "change_evidence_network_admin",
-        "ngen",
-        "evidence"
-      ],
-      [
         "delete_evidence",
-        "ngen",
-        "evidence"
-      ],
-      [
-        "delete_evidence_network_admin",
         "ngen",
         "evidence"
       ],
@@ -2552,11 +2522,6 @@
         "view_event",
         "ngen",
         "event"
-      ],
-      [
-        "add_evidence_network_admin",
-        "ngen",
-        "evidence"
       ],
       [
         "change_evidence",

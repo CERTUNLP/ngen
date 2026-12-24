@@ -358,3 +358,51 @@ class TestPermissionsNowCheckedAreGranted(TestCase):
             list(creator.user_permissions.values_list("codename", flat=True)),
             ["add_event"],
         )
+
+
+class TestEvidencePermissionsWithoutEffectAreRemoved(TestCase):
+    """
+    A network admin only reads evidence, so the permissions to add, change
+    and delete it as one open nothing: the migration takes them away from an
+    installation that has them, with their grants.
+    """
+
+    fixtures = FIXTURES
+
+    def test_the_migration_removes_them_and_their_grants(self):
+        from django.contrib.contenttypes.models import ContentType
+
+        evidence = ContentType.objects.get(app_label="ngen", model="evidence")
+        # as an installation from before has them
+        gone = [
+            Permission.objects.create(
+                codename=f"{action}_evidence_network_admin",
+                name=f"Can {action} evidence as network admin",
+                content_type=evidence,
+            )
+            for action in ("add", "change", "delete")
+        ]
+        view = Permission.objects.get(codename="view_evidence_network_admin")
+        group = Group.objects.create(name="holders")
+        group.permissions.set(gone + [view])
+        user = user_with("holder", "view_evidence_network_admin")
+        user.user_permissions.add(*gone)
+
+        migration = import_module("ngen.migrations.0040_remove_comments")
+        migration.remove_evidence_permissions_without_effect(apps, None)
+
+        self.assertEqual(
+            list(group.permissions.values_list("codename", flat=True)),
+            ["view_evidence_network_admin"],
+        )
+        self.assertEqual(
+            list(user.user_permissions.values_list("codename", flat=True)),
+            ["view_evidence_network_admin"],
+        )
+        self.assertEqual(
+            Permission.objects.filter(content_type=evidence)
+            .filter(codename__endswith="_network_admin")
+            .count(),
+            1,
+        )
+
