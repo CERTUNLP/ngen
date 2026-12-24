@@ -7,6 +7,8 @@ from django.contrib.auth.models import Permission
 from django.contrib.contenttypes.models import ContentType
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
+from django.core.exceptions import SuspiciousFileOperation
+from django.core.files.base import ContentFile
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.conf import settings
 from django.test import override_settings
@@ -17,8 +19,6 @@ from rest_framework.test import APIClient, APIRequestFactory, APITestCase
 from rest_framework.throttling import ScopedRateThrottle
 
 from ngen import media
-from ngen.views.media import PRIVATE_CSP, PUBLIC_CSP
-from project.settings import _num_proxies
 from ngen.models import (
     Announcement,
     Case,
@@ -33,6 +33,9 @@ from ngen.models import (
     Tlp,
     User,
 )
+
+from ngen.views.media import PRIVATE_CSP, PUBLIC_CSP
+from project.settings import _num_proxies
 
 
 class MediaTestCase(APITestCase):
@@ -181,6 +184,7 @@ class MediaTestCase(APITestCase):
         svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
         with open(os.path.join(self.media_root, name), "wb") as f:
             f.write(svg)
+        self.addCleanup(os.remove, os.path.join(self.media_root, name))
         response = self.client.get(self.media_url(name))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(b"".join(response.streaming_content), svg)
@@ -195,42 +199,57 @@ class MediaTestCase(APITestCase):
 
     # The public folder and the evidence are kept apart
 
-    def test_evidence_is_never_stored_in_the_public_folder(self):
-        # whatever the client names the file: the folder comes from the object
-        event = self.create_event("10.10.1.2")
+    def public_files(self):
         public = os.path.join(self.media_root, settings.CONSTANCE_FILE_ROOT)
-        before = sorted(os.listdir(public))
-        for upload in [
-            f"{settings.CONSTANCE_FILE_ROOT}/x.png",
-            f"../{settings.CONSTANCE_FILE_ROOT}/x.png",
+        return sorted(os.listdir(public))
+
+    def test_evidence_is_never_stored_in_the_public_folder(self):
+        # whatever the file is called: the folder comes from the object, and
+        # a name that would leave it is refused, not resolved
+        event = self.create_event("10.10.1.2")
+        before = self.public_files()
+        folder = f"evidence/Event/{event.id}/"
+        for name in [
             f"../../{settings.CONSTANCE_FILE_ROOT}/teamlogo.png",
+            f"../../../{settings.CONSTANCE_FILE_ROOT}/x.png",
             f"/{settings.CONSTANCE_FILE_ROOT}/x.png",
+            os.path.join(self.media_root, settings.CONSTANCE_FILE_ROOT, "x.png"),
         ]:
-            with self.subTest(upload=upload):
-                evidence = Evidence.objects.create(
-                    file=SimpleUploadedFile(upload, upload.encode()),
+            with self.subTest(name=name):
+                evidence = Evidence(
                     content_type=ContentType.objects.get_for_model(event),
                     object_id=event.id,
                 )
-                self.assertTrue(
-                    evidence.file.name.startswith(f"evidence/Event/{event.id}/")
-                )
-                self.assertNotIn("..", evidence.file.name)
-                self.assertFalse(media.MediaFile(evidence.file.name).is_public)
-        self.assertEqual(sorted(os.listdir(public)), before)
+                try:
+                    evidence.file.save(name, ContentFile(b"evidence"), save=False)
+                except SuspiciousFileOperation:
+                    pass
+                else:
+                    self.assertTrue(evidence.file.name.startswith(folder))
+                    self.assertNotIn("..", evidence.file.name)
+                self.assertEqual(self.public_files(), before)
+        with open(os.path.join(self.media_root, self.logo), "rb") as f:
+            self.assertEqual(f.read(), b"logo")
 
     def test_evidence_sent_through_the_api_is_not_stored_in_the_public_folder(self):
-        public = os.path.join(self.media_root, settings.CONSTANCE_FILE_ROOT)
-        before = sorted(os.listdir(public))
+        # The body is written by hand: the test client would tidy the name of
+        # the file before sending it, and this is about a client that does not
+        before = self.public_files()
         known = set(Evidence.objects.values_list("id", flat=True))
-        response = self.client_for("ngen").patch(
+        filename = f"../../{settings.CONSTANCE_FILE_ROOT}/teamlogo.png"
+        boundary = "ngenboundary"
+        body = (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="evidence"; filename="{filename}"\r\n'
+            "Content-Type: image/png\r\n\r\n"
+            "evidence\r\n"
+            f"--{boundary}--\r\n"
+        ).encode()
+        response = self.client_for("ngen").generic(
+            "PATCH",
             f"/api/event/{self.own_event.id}/",
-            {
-                "evidence": SimpleUploadedFile(
-                    f"../../{settings.CONSTANCE_FILE_ROOT}/teamlogo.png", b"evidence"
-                )
-            },
-            format="multipart",
+            body,
+            content_type=f"multipart/form-data; boundary={boundary}",
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         created = Evidence.objects.exclude(id__in=known)
@@ -238,7 +257,7 @@ class MediaTestCase(APITestCase):
         name = created.get().file.name
         self.assertTrue(name.startswith(f"evidence/Event/{self.own_event.id}/"))
         self.assertNotIn("..", name)
-        self.assertEqual(sorted(os.listdir(public)), before)
+        self.assertEqual(self.public_files(), before)
         with open(os.path.join(self.media_root, self.logo), "rb") as f:
             self.assertEqual(f.read(), b"logo")
         # and it is not served to whoever sends no credentials
@@ -246,14 +265,37 @@ class MediaTestCase(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
     def test_a_link_in_the_public_folder_does_not_hand_out_what_it_points_to(self):
-        target = os.path.join(self.media_root, self.own_evidence.file.name)
-        name = f"{settings.CONSTANCE_FILE_ROOT}/link.html"
-        link = os.path.join(self.media_root, name)
-        os.symlink(target, link)
-        self.addCleanup(os.remove, link)
-        for client in [self.client, self.client_for("analyst")]:
-            response = client.get(self.media_url(name))
-            self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        public = os.path.join(self.media_root, settings.CONSTANCE_FILE_ROOT)
+        evidence = os.path.join(self.media_root, self.own_evidence.file.name)
+        # to a file, and to the folder the file is in
+        os.symlink(evidence, os.path.join(public, "link.html"))
+        self.addCleanup(os.remove, os.path.join(public, "link.html"))
+        os.symlink(os.path.dirname(evidence), os.path.join(public, "folder"))
+        self.addCleanup(os.remove, os.path.join(public, "folder"))
+        for name in [
+            f"{settings.CONSTANCE_FILE_ROOT}/link.html",
+            f"{settings.CONSTANCE_FILE_ROOT}/folder/{os.path.basename(evidence)}",
+        ]:
+            self.assertFalse(media.MediaFile(name).is_public)
+            for client in [self.client, self.client_for("analyst")]:
+                with self.subTest(name=name):
+                    response = client.get(self.media_url(name))
+                    self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        # a link that stays in the public folder is a public file like the rest
+        os.symlink(os.path.join(public, "teamlogo.png"), os.path.join(public, "l.png"))
+        self.addCleanup(os.remove, os.path.join(public, "l.png"))
+        response = self.client.get(
+            self.media_url(f"{settings.CONSTANCE_FILE_ROOT}/l.png")
+        )
+        self.assertEqual(b"".join(response.streaming_content), b"logo")
+
+    def test_a_file_removed_while_it_is_asked_for_is_not_found(self):
+        own = self.media_url(self.own_evidence.file.name)
+        with patch("ngen.views.media.open", side_effect=FileNotFoundError):
+            for url in [own, self.media_url(self.logo)]:
+                with self.subTest(url=url):
+                    response = self.client_for("analyst").get(url)
+                    self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
     def test_only_who_administers_the_configuration_uploads_the_logo(self):
         url = "/api/constance/upload/team_logo"
@@ -277,6 +319,7 @@ class MediaTestCase(APITestCase):
         name = f"{settings.CONSTANCE_FILE_ROOT}/x.html"
         with open(os.path.join(self.media_root, name), "wb") as f:
             f.write(b"<script>")
+        self.addCleanup(os.remove, os.path.join(self.media_root, name))
         response = self.client.get(self.media_url(name))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(
@@ -535,6 +578,8 @@ class MediaTestCase(APITestCase):
             self.assertEqual(self.ident(num_proxies), "172.18.0.2")
 
     def test_the_stack_counts_one_proxy_unless_told_otherwise(self):
+        # what the throttles read is what the environment said
+        self.assertEqual(settings.REST_FRAMEWORK["NUM_PROXIES"], settings.NUM_PROXIES)
         for value, expected in [(None, 1), ("", 1), (" ", 1), ("0", 0), ("2", 2)]:
             with self.subTest(value=value):
                 env = {} if value is None else {"NGEN_NUM_PROXIES": value}
