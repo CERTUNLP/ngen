@@ -6,6 +6,21 @@
     "name": "Administrator",
     "permissions": [
       [
+        "send_emailmessage",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "discard_emailmessage",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "cancel_emailmessage",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
         "can_do_whois",
         "ngen",
         "custompermissionsupport"
@@ -1855,26 +1870,6 @@
         "edge"
       ],
       [
-        "add_emailmessage",
-        "ngen",
-        "emailmessage"
-      ],
-      [
-        "change_emailmessage",
-        "ngen",
-        "emailmessage"
-      ],
-      [
-        "delete_emailmessage",
-        "ngen",
-        "emailmessage"
-      ],
-      [
-        "view_emailmessage",
-        "ngen",
-        "emailmessage"
-      ],
-      [
         "add_event",
         "ngen",
         "event"
@@ -2544,21 +2539,6 @@
         "custompermissionsupport"
       ],
       [
-        "change_emailmessage",
-        "ngen",
-        "emailmessage"
-      ],
-      [
-        "delete_emailmessage",
-        "ngen",
-        "emailmessage"
-      ],
-      [
-        "view_emailmessage",
-        "ngen",
-        "emailmessage"
-      ],
-      [
         "delete_event_network_admin",
         "ngen",
         "event"
@@ -2761,11 +2741,6 @@
         "add_edge",
         "ngen",
         "edge"
-      ],
-      [
-        "view_emailmessage",
-        "ngen",
-        "emailmessage"
       ],
       [
         "can_mark_event_as_solved",

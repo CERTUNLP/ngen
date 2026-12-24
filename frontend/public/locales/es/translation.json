@@ -318,6 +318,7 @@
   "ngen.email_queue.total": "Total",
   "ngen.email_queue.auto_send": "Envío auto ON",
   "ngen.email_queue.manual_send": "Envío manual",
+  "ngen.email_queue.auto_send_read_only": "Solo quien puede cambiar la configuración puede activar o desactivar el envío automático",
   "ngen.email_queue.confirm_auto_send_off": "¿Está seguro de desactivar el envío automático? Los correos quedarán en la cola pendientes de envío manual.",
   "ngen.email_queue.confirm_auto_send_on": "¿Está seguro de activar el envío automático? Los correos se enviarán automáticamente al generarse.",
   "ngen.email_queue.sent": "Enviado",

@@ -318,6 +318,7 @@
   "ngen.email_queue.total": "Total",
   "ngen.email_queue.auto_send": "Auto-send ON",
   "ngen.email_queue.manual_send": "Manual send",
+  "ngen.email_queue.auto_send_read_only": "Only who may change the settings can switch auto-send",
   "ngen.email_queue.confirm_auto_send_off": "Are you sure you want to turn off auto-send? Emails will be queued and must be sent manually.",
   "ngen.email_queue.confirm_auto_send_on": "Are you sure you want to turn on auto-send? Emails will be sent automatically when generated.",
   "ngen.email_queue.sent": "Sent",
