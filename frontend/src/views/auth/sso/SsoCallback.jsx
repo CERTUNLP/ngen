@@ -1,6 +1,6 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
-import i18next from "i18next";
+import { useTranslation } from "react-i18next";
 import { LOGIN } from "../../../store/actions";
 import { COMPONENT_URL } from "../../../config/constant";
 import { sessionPayload } from "../../../api/services/auth";
@@ -10,12 +10,22 @@ import Loader from "../../../components/Loader/Loader";
 
 // The backend sends a reason in the fragment when the login cannot go on (an
 // expired or mismatched state): turn it into the message the login screen shows
-const ssoErrorMessage = (reason) => (reason === "expired" ? i18next.t("ngen.auth.sso.expired") : i18next.t("ngen.auth.sso.error"));
+const ssoErrorMessage = (t, reason) => (reason === "expired" ? t("ngen.auth.sso.expired") : t("ngen.auth.sso.error"));
 
 const SsoCallback = () => {
   const navigate = useNavigate();
+  // This is the first screen the browser loads when it comes back from the
+  // provider, so the translations may still be on their way: the hook waits for
+  // them (i18next.t would hand back the bare key as the message)
+  const { t } = useTranslation();
+  const handled = useRef(false);
 
   useEffect(() => {
+    // The code is worth one exchange: a new `t` (the language changing under
+    // us) must not send it twice nor repeat the message
+    if (handled.current) return;
+    handled.current = true;
+
     // The api answers with the code in the fragment, which the browser keeps to
     // itself: it never reaches a server log nor the referer of the page
     const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ""));
@@ -26,7 +36,7 @@ const SsoCallback = () => {
     // The login expired or was never this browser's: show why and let the user
     // start over from the login screen instead of leaving them on a blank page
     if (errorReason) {
-      setAlert(ssoErrorMessage(errorReason), "error");
+      setAlert(ssoErrorMessage(t, errorReason), "error");
       navigate("/login", { replace: true });
       return;
     }
@@ -62,10 +72,10 @@ const SsoCallback = () => {
       })
       .catch((error) => {
         console.error("SSO exchange error:", error);
-        setAlert(i18next.t("ngen.auth.sso.error"), "error");
+        setAlert(t("ngen.auth.sso.error"), "error");
         navigate("/login", { replace: true });
       });
-  }, [navigate]);
+  }, [navigate, t]);
 
   return <Loader />;
 };
