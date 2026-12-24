@@ -276,7 +276,7 @@ class SettingsViewSet(viewsets.ReadOnlyModelViewSet):
 class StringIdentifierViewSet(viewsets.ViewSet):
     serializer_class = serializers.StringIdentifierSerializer
     permission_classes = [CustomMethodApiViewPermission]
-    permission_required = {
+    required_permissions = {
         "GET": ["ngen.view_stringidentifier"],
         "HEAD": ["ngen.view_stringidentifier"],
         "POST": ["ngen.use_stringidentifier"],

@@ -190,7 +190,6 @@ const EditEvent = ({ routeParams }) => {
       formDataEvent.append("case", body.case);
 
       formDataEvent.append("todos", body.todos);
-      formDataEvent.append("comments", body.comments);
       //f.append("cidr", body.cidr)// 'null' does not appear to be an IPv4 or IPv6 network"
       formDataEvent.append("notes", body.notes);
       //f.append("parent", body.parent) //"Invalid hyperlink - No URL match."]
@@ -253,7 +252,6 @@ const EditEvent = ({ routeParams }) => {
       //formDataEvent.append("address_value", body.address_value)
       formDataEvent.append("case", body.case);
       formDataEvent.append("todos", body.todos);
-      formDataEvent.append("comments", body.comments);
       //f.append("cidr", body.cidr)// 'null' does not appear to be an IPv4 or IPv6 network"
       formDataEvent.append("notes", body.notes);
       //f.append("parent", body.parent) //"Invalid hyperlink - No URL match."]

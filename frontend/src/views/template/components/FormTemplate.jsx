@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Button, Card, Col, Form, Row } from "react-bootstrap";
 import { postStringIdentifier } from "../../../api/services/stringIdentifier";
 import SelectComponent from "../../../components/Select/SelectComponent";
+import setAlert from "../../../utils/setAlert";
 import { useTranslation } from "react-i18next";
 import CrudButton from "components/Button/CrudButton";
 
@@ -90,7 +91,13 @@ const FormTemplate = (props) => {
           setShowErrorMessage(response.data.artifact_type === "OTHER");
         })
         .catch((error) => {
-          console.log(error);
+          if (error.response?.status === 403) {
+            // the identification was refused, not the address
+            setShowErrorMessage(false);
+            setAlert(t("error.stringidentifier.forbidden"), "error");
+          } else {
+            console.log(error);
+          }
         })
         .finally(() => { });
     }

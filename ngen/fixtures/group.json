@@ -786,27 +786,12 @@
         "evidence"
       ],
       [
-        "add_evidence_network_admin",
-        "ngen",
-        "evidence"
-      ],
-      [
         "change_evidence",
         "ngen",
         "evidence"
       ],
       [
-        "change_evidence_network_admin",
-        "ngen",
-        "evidence"
-      ],
-      [
         "delete_evidence",
-        "ngen",
-        "evidence"
-      ],
-      [
-        "delete_evidence_network_admin",
         "ngen",
         "evidence"
       ],
@@ -1310,6 +1295,16 @@
     "name": "Analist",
     "permissions": [
       [
+        "view_eventanalysis",
+        "ngen",
+        "eventanalysis"
+      ],
+      [
+        "use_stringidentifier",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
         "view_logentry",
         "admin",
         "logentry"
@@ -1800,6 +1795,11 @@
         "custompermissionsupport"
       ],
       [
+        "view_analyzermapping",
+        "ngen",
+        "analyzermapping"
+      ],
+      [
         "view_stringidentifier",
         "ngen",
         "custompermissionsupport"
@@ -1905,27 +1905,12 @@
         "evidence"
       ],
       [
-        "add_evidence_network_admin",
-        "ngen",
-        "evidence"
-      ],
-      [
         "change_evidence",
         "ngen",
         "evidence"
       ],
       [
-        "change_evidence_network_admin",
-        "ngen",
-        "evidence"
-      ],
-      [
         "delete_evidence",
-        "ngen",
-        "evidence"
-      ],
-      [
-        "delete_evidence_network_admin",
         "ngen",
         "evidence"
       ],
@@ -2339,6 +2324,16 @@
     "name": "Incident Responder",
     "permissions": [
       [
+        "view_stringidentifier",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "use_stringidentifier",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
         "view_group",
         "auth",
         "group"
@@ -2529,11 +2524,6 @@
         "event"
       ],
       [
-        "add_evidence_network_admin",
-        "ngen",
-        "evidence"
-      ],
-      [
         "change_evidence",
         "ngen",
         "evidence"
@@ -2632,6 +2622,11 @@
   "fields": {
     "name": "Network Admin",
     "permissions": [
+      [
+        "use_stringidentifier",
+        "ngen",
+        "custompermissionsupport"
+      ],
       [
         "view_group",
         "auth",

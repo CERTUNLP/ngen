@@ -73,7 +73,6 @@ django==4.2.30
     #   django-bleach
     #   django-celery-beat
     #   django-celery-email
-    #   django-comments-dab
     #   django-cors-headers
     #   django-debug-toolbar
     #   django-extensions
@@ -103,8 +102,6 @@ django-celery-email==3.0.0
 django-celery-results==2.4.0
     # via -r requirements.in
 django-colorfield==0.10.1
-    # via -r requirements.in
-django-comments-dab==2.7.1
     # via -r requirements.in
 django-constance==3.1.0
     # via -r requirements.in

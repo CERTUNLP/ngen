@@ -1,5 +1,8 @@
 from django.contrib.contenttypes.models import ContentType
+from django.utils.translation import gettext
 from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.fields import empty
 from ngen.serializers.common.fields import NewTagListSerializerField
 from taggit.serializers import TaggitSerializer
 
@@ -13,18 +16,35 @@ class AuditSerializerMixin(serializers.HyperlinkedModelSerializer):
 
 
 class EvidenceSerializerMixin(AuditSerializerMixin):
+    # The files sent as "evidence" with the object become its evidence. A
+    # serializer that must not take them (the network admin ones) says so,
+    # and a request that brings them anyway is refused instead of saved
+    # without them
+    accepts_evidence = True
+
+    def evidence_files(self):
+        request = self.context.get("request")
+        files = request.FILES if request else None
+        return files.getlist("evidence") if files else []
+
+    def run_validation(self, data=empty):
+        # Before anything is validated or written: the mixins around this one
+        # save tags and artifacts on their way to create() and update()
+        if not self.accepts_evidence and self.evidence_files():
+            raise PermissionDenied(gettext("Evidence cannot be added from here."))
+        return super().run_validation(data)
 
     def update(self, instance, validated_data):
-        files = self.context.get("request").FILES
+        files = self.evidence_files()
         if files:
-            validated_data["files"] = files.getlist("evidence")
+            validated_data["files"] = files
         event = super().update(instance, validated_data)
         return event
 
     def create(self, validated_data):
-        files = self.context.get("request").FILES
+        files = self.evidence_files()
         if files:
-            validated_data["files"] = files.getlist("evidence")
+            validated_data["files"] = files
         event = super().create(validated_data)
         return event
 
