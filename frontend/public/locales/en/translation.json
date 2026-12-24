@@ -107,6 +107,8 @@
   "ngen.auth.register.error": "User could not be registered",
   "ngen.auth.register.success": "Successful registration",
   "ngen.auth.session_expired": "Your session has expired",
+  "ngen.auth.sso.error": "SSO login failed. Please try again.",
+  "ngen.auth.sso.expired": "Your SSO login session expired. Please try again.",
   "ngen.cancel": "Cancel",
   "ngen.case.addto": "Add to a case",
   "ngen.case.close": "Close case",
