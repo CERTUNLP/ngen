@@ -130,12 +130,13 @@ class EventViewSet(BaseCommunicationChannelsViewSet):
             super().get_queryset()
         ).prefetch_related("solved_marks__user", "solved_marks__contact")
 
-    def solved_mark_event(self, request, uuid):
+    def solved_mark_event(self, request, uuid, marking):
         """
         The event of a solved mark action, locked, or the response that
         refuses it: only the events the user may mark (every event for whoever
-        may edit them, the ones of their networks for a network admin), and
-        never a merged one, which the event it was merged into stands for.
+        may edit them, the ones of their networks for a network admin). A
+        merged event is not marked, the event it was merged into stands for
+        it, but the mark it still holds may be taken away.
         """
         event = get_object_or_404(models.Event.objects.select_for_update(), uuid=uuid)
         if not models.Event.solvable_by(request.user).filter(pk=event.pk).exists():
@@ -143,12 +144,13 @@ class EventViewSet(BaseCommunicationChannelsViewSet):
                 {"detail": gettext_lazy("User is not a contact of the network")},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        try:
-            event.check_solved_mark_holder()
-        except DjangoValidationError as error:
-            return None, Response(
-                {"detail": error.messages[0]}, status=status.HTTP_400_BAD_REQUEST
-            )
+        if marking:
+            try:
+                event.check_solved_mark_holder()
+            except DjangoValidationError as error:
+                return None, Response(
+                    {"detail": error.messages[0]}, status=status.HTTP_400_BAD_REQUEST
+                )
         return event, None
 
     @action(
@@ -164,7 +166,7 @@ class EventViewSet(BaseCommunicationChannelsViewSet):
         Marks an event as solved `/event/marksolved/<UUID>/`. The mark lives
         on the event and stands for the events merged into it.
         """
-        event, refusal = self.solved_mark_event(request, uuid)
+        event, refusal = self.solved_mark_event(request, uuid, marking=True)
         if refusal:
             return refusal
 
@@ -196,7 +198,7 @@ class EventViewSet(BaseCommunicationChannelsViewSet):
         """
         Takes the solved mark from an event `/event/unmarksolved/<UUID>/`.
         """
-        event, refusal = self.solved_mark_event(request, uuid)
+        event, refusal = self.solved_mark_event(request, uuid, marking=False)
         if refusal:
             return refusal
 

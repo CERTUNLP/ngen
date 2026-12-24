@@ -1,5 +1,7 @@
 from importlib import import_module
+from unittest import mock
 
+from constance.test import override_config
 from django.apps import apps
 from django.contrib.auth.models import Group, Permission
 from django.core import mail
@@ -156,6 +158,13 @@ class EventSolvedMarkTestCase(APITestCase):
     def mark(self, event, client=None):
         return (client or self.client).post(self.event_url(event))
 
+    @staticmethod
+    def solved_entry(event):
+        """
+        The last entry of the audit log about the solved date of the event.
+        """
+        return event.history.filter(changes__contains="solved_date").latest()
+
     def assert_solved(self, event, solved=True):
         event.refresh_from_db()
         self.assertEqual(event.solved_date is not None, solved)
@@ -277,7 +286,7 @@ class EventSolvedMarkTestCase(APITestCase):
     def test_mark_is_audited_to_whoever_marked(self):
         self.mark(self.own_event)
 
-        entry = self.own_event.history.latest()
+        entry = self.solved_entry(self.own_event)
         self.assertEqual(entry.actor, self.user)
         self.assertIn("solved_date", entry.changes_dict)
 
@@ -285,7 +294,7 @@ class EventSolvedMarkTestCase(APITestCase):
             self.event_url(self.own_event, "unmark", network_admin=False)
         )
 
-        entry = self.own_event.history.latest()
+        entry = self.solved_entry(self.own_event)
         self.assertEqual(entry.actor, self.analyst)
         self.assertEqual(entry.changes_dict["solved_date"][1], "None")
 
@@ -367,14 +376,26 @@ class EventSolvedMarkTestCase(APITestCase):
         self.assertNotIn("solved", child.tags.names())
         self.assertEqual(child.modified, modified)
 
-    def test_merged_event_is_neither_marked_nor_unmarked_on_its_own(self):
+    def test_merged_event_is_not_marked_on_its_own(self):
         child = self.create_event("10.10.1.1")
 
-        for action in ("mark", "unmark"):
-            response = self.client.post(self.event_url(child, action))
-            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        response = self.client.post(self.event_url(child))
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assert_solved(child, False)
         self.assert_solved(self.own_event, False)
+
+    def test_unmarking_a_merged_event_without_a_mark_changes_nothing(self):
+        child = self.create_event("10.10.1.1")
+        self.mark(self.own_event)
+
+        response = self.client.post(self.event_url(child, "unmark"))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["detail"], "Event was not marked as solved")
+        self.assert_solved(child, False)
+        # The mark of the event that stands for it is another one
+        self.assert_solved(self.own_event)
 
     def test_new_detection_keeps_the_mark_and_counts_as_recurrence(self):
         """
@@ -463,7 +484,337 @@ class EventSolvedMarkTestCase(APITestCase):
         self.assertEqual(self.own_event.parent, self.own_event_2)
         self.assertEqual(self.own_event.solved_date, solved_date)
 
+    def test_mark_of_an_event_merged_afterwards_can_be_taken_away(self):
+        """
+        The mark an event held when it was merged stays on it and is not
+        left stuck: the network admin and the analyst may take it away, and
+        nobody may set it again.
+        """
+        for event, client, network_admin in (
+            (self.own_event, self.client, True),
+            (self.own_event_3, self.analyst_client, False),
+        ):
+            self.mark(event)
+            event.refresh_from_db()
+            event.parent = self.own_event_2
+            event.save()
+            self.assert_solved(event)
+
+            response = client.post(self.event_url(event, "unmark", network_admin))
+
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            self.assertIsNone(response.data["solved_date"])
+            self.assert_solved(event, False)
+            self.assertEqual(event.parent, self.own_event_2)
+            self.assertEqual(
+                client.post(self.event_url(event, "mark", network_admin)).status_code,
+                status.HTTP_400_BAD_REQUEST,
+            )
+        self.assert_solved(self.own_event_2, False)
+
+    def test_unmarking_a_merged_event_is_audited(self):
+        self.mark(self.own_event)
+        self.own_event.refresh_from_db()
+        self.own_event.parent = self.own_event_2
+        self.own_event.save()
+
+        self.analyst_client.post(
+            self.event_url(self.own_event, "unmark", network_admin=False)
+        )
+
+        entry = self.solved_entry(self.own_event)
+        self.assertEqual(entry.actor, self.analyst)
+        self.assertEqual(entry.changes_dict["solved_date"][1], "None")
+
+    # The marks through their own API, the one of the analysts: the date and
+    # the tag of the event follow whatever is written there
+
+    @staticmethod
+    def absolute(name, pk):
+        return "http://testserver" + reverse(name, kwargs={"pk": pk})
+
+    def post_mark(self, event, client=None, **data):
+        data.setdefault("user", self.absolute("user-detail", self.analyst.pk))
+        return (client or self.analyst_client).post(
+            reverse("solvedmark-list"),
+            {"event": self.absolute("event-detail", event.pk), **data},
+            format="json",
+        )
+
+    def test_mark_created_through_its_api_marks_the_event(self):
+        response = self.post_mark(self.own_event)
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assert_solved(self.own_event)
+        self.assertEqual(
+            self.own_event.solved_date, self.own_event.solved_marks.get().created
+        )
+        data = self.detail(self.analyst_client, self.own_event, network_admin=False)
+        self.assertEqual(data["solved_by"], "analyst")
+        # And the network admin sees their event as solved
+        self.assertIsNotNone(self.detail(self.client, self.own_event)["solved_date"])
+
+    def test_mark_deleted_through_its_api_unmarks_the_event(self):
+        """
+        The analyst takes away the mark a network admin set, by deleting it.
+        """
+        self.mark(self.own_event)
+        mark = self.own_event.solved_marks.get()
+
+        response = self.analyst_client.delete(
+            reverse("solvedmark-detail", kwargs={"pk": mark.pk})
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assert_solved(self.own_event, False)
+        entry = self.solved_entry(self.own_event)
+        self.assertEqual(entry.actor, self.analyst)
+        self.assertEqual(entry.changes_dict["solved_date"][1], "None")
+        # The network admin may mark it again
+        self.assertEqual(self.mark(self.own_event).status_code, status.HTTP_200_OK)
+        self.assert_solved(self.own_event)
+
+    def test_event_stays_solved_while_one_of_its_marks_is_left(self):
+        """
+        An event is solved since the oldest of its marks: a second one does
+        not move the date, and deleting the first one leaves the event solved
+        since the one that is left, by whoever set it.
+        """
+        self.mark(self.own_event)
+        self.own_event.refresh_from_db()
+        solved_date = self.own_event.solved_date
+        first = self.own_event.solved_marks.get()
+
+        second = self.post_mark(self.own_event)
+
+        self.assertEqual(second.status_code, status.HTTP_201_CREATED)
+        self.own_event.refresh_from_db()
+        self.assertEqual(self.own_event.solved_date, solved_date)
+        data = self.detail(self.analyst_client, self.own_event, network_admin=False)
+        self.assertEqual(data["solved_by"], "netadmin")
+
+        self.analyst_client.delete(
+            reverse("solvedmark-detail", kwargs={"pk": first.pk})
+        )
+
+        self.own_event.refresh_from_db()
+        mark = self.own_event.solved_marks.get()
+        self.assertEqual(self.own_event.solved_date, mark.created)
+        self.assertGreater(self.own_event.solved_date, solved_date)
+        self.assertIn("solved", self.own_event.tags.names())
+        data = self.detail(self.analyst_client, self.own_event, network_admin=False)
+        self.assertEqual(data["solved_by"], "analyst")
+
+        self.analyst_client.delete(second.data["url"])
+
+        self.assert_solved(self.own_event, False)
+
+    def test_mark_moved_to_another_event_through_its_api_moves_the_date(self):
+        self.mark(self.own_event)
+        mark = self.own_event.solved_marks.get()
+
+        response = self.analyst_client.patch(
+            reverse("solvedmark-detail", kwargs={"pk": mark.pk}),
+            {"event": self.absolute("event-detail", self.own_event_2.pk)},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assert_solved(self.own_event, False)
+        self.assert_solved(self.own_event_2)
+
+    def test_mark_edited_through_its_api_keeps_the_date(self):
+        self.mark(self.own_event)
+        self.own_event.refresh_from_db()
+        solved_date = self.own_event.solved_date
+        modified = self.own_event.modified
+        entries = self.own_event.history.count()
+        mark = self.own_event.solved_marks.get()
+
+        response = self.analyst_client.patch(
+            reverse("solvedmark-detail", kwargs={"pk": mark.pk}),
+            {"contact_info": "by phone"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assert_solved(self.own_event)
+        self.assertEqual(self.own_event.solved_date, solved_date)
+        # Nothing was written on the event
+        self.assertEqual(self.own_event.modified, modified)
+        self.assertEqual(self.own_event.history.count(), entries)
+
+    def test_mark_of_a_merged_event_is_not_created_through_its_api(self):
+        child = self.create_event("10.10.1.1")
+
+        response = self.post_mark(child)
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("event", response.data)
+        self.assert_solved(child, False)
+
+        # Nor moved to it
+        self.mark(self.own_event_2)
+        mark = self.own_event_2.solved_marks.get()
+        response = self.analyst_client.patch(
+            reverse("solvedmark-detail", kwargs={"pk": mark.pk}),
+            {"event": self.absolute("event-detail", child.pk)},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assert_solved(child, False)
+        self.assert_solved(self.own_event_2)
+
+    def test_mark_without_an_author_is_refused_through_its_api(self):
+        response = self.analyst_client.post(
+            reverse("solvedmark-list"),
+            {"event": self.absolute("event-detail", self.own_event.pk)},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assert_solved(self.own_event, False)
+
+    def test_api_of_the_marks_is_not_for_a_network_admin(self):
+        self.mark(self.own_event)
+        mark = self.own_event.solved_marks.get()
+        detail = reverse("solvedmark-detail", kwargs={"pk": mark.pk})
+        moved = {"event": self.absolute("event-detail", self.own_event_2.pk)}
+
+        self.assertEqual(
+            self.client.get(reverse("solvedmark-list")).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(self.client.get(detail).status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(
+            self.post_mark(self.other_event, self.client).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        for method in (self.client.patch, self.client.put):
+            self.assertEqual(
+                method(detail, moved, format="json").status_code,
+                status.HTTP_403_FORBIDDEN,
+            )
+        self.assertEqual(
+            self.client.delete(detail).status_code, status.HTTP_403_FORBIDDEN
+        )
+        self.assert_solved(self.own_event)
+        self.assert_solved(self.own_event_2, False)
+        self.assert_solved(self.other_event, False)
+
+    def test_marks_deleted_with_whoever_set_them_unmark_the_event(self):
+        """
+        A mark goes with its contact and with its user: the event it leaves
+        without marks is not left as solved by nobody.
+        """
+        self.mark(self.own_event)
+        self.mark(self.other_event, self.other_client)
+        self.analyst_client.post(self.event_url(self.own_event_2, network_admin=False))
+
+        self.contact.delete()
+        self.analyst.delete()
+        SolvedMark.objects.filter(event=self.other_event).delete()
+
+        for event in (self.own_event, self.own_event_2, self.other_event):
+            self.assert_solved(event, False)
+
+    def test_events_are_deleted_with_their_marks(self):
+        """
+        An event, alone or with the ones merged into it or with its case,
+        takes its marks with it, and nothing is brought in line on the way.
+        """
+        child = self.create_event("10.10.1.1")
+        self.legacy_mark(child, self.user)
+        self.client.post(self.case_url(self.own_case))
+        self.mark(self.own_event_3)
+        pks = [
+            e.pk for e in (child, self.own_event, self.own_event_2, self.own_event_3)
+        ]
+        self.assertEqual(SolvedMark.objects.filter(event__in=pks).count(), 4)
+
+        with mock.patch.object(Event, "sync_solved_mark") as sync:
+            self.own_event_3.delete()
+            self.own_case.delete()
+
+        sync.assert_not_called()
+        self.assertFalse(Event.objects.filter(pk__in=pks).exists())
+        self.assertFalse(SolvedMark.objects.filter(event__in=pks).exists())
+
+    def test_mark_of_a_merged_event_left_without_its_date_does_not_mark_it(self):
+        """
+        A row written without the model on a merged event: editing it brings
+        the event in line, and a merged event is not marked.
+        """
+        child = self.create_event("10.10.1.1")
+        mark = self.legacy_mark(child, self.user)
+        self.assertIn("solved", child.tags.names())
+
+        response = self.analyst_client.patch(
+            reverse("solvedmark-detail", kwargs={"pk": mark.pk}),
+            {"contact_info": "by phone"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        child.refresh_from_db()
+        self.assertIsNone(child.solved_date)
+        self.assertNotIn("solved", child.tags.names())
+
+    def test_event_is_saved_whole_after_its_mark_changed(self):
+        """
+        The date is written on its own: the event in memory holds it as
+        loaded, and a save of it afterwards neither refuses nor undoes it.
+        """
+        closed = State.objects.get(slug="closed")
+        Case.objects.filter(pk=self.own_case.pk).update(state=closed)
+        event = Event.objects.get(pk=self.own_event.pk)
+
+        with override_config(BLOCKED_FIELDS_EXCEPTION=False):
+            event.mark_as_solved(user=self.user)
+            event.save()
+            self.assert_solved(self.own_event)
+
+            event.unmark_as_solved()
+            event.save()
+            self.assert_solved(self.own_event, False)
+
+    def test_event_left_with_the_date_and_no_mark_can_be_unmarked(self):
+        self.mark(self.own_event)
+        # Deleted without the model, as a raw query would
+        SolvedMark.objects.filter(event=self.own_event)._raw_delete(using="default")
+        self.own_event.refresh_from_db()
+        self.assertIsNotNone(self.own_event.solved_date)
+
+        response = self.client.post(self.event_url(self.own_event, "unmark"))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["detail"], "Event no longer marked as solved")
+        self.assert_solved(self.own_event, False)
+
     # Filters
+
+    def test_analyst_filters_by_solved_and_by_recurrences(self):
+        self.mark(self.own_event)
+        self.mark(self.other_event, self.other_client)
+        self.create_event("10.10.1.1")
+        url = reverse("event-list")
+        top_level = {"parent__isnull": "true"}
+
+        def uuids(**filters):
+            results = self.analyst_client.get(url, {**filters, **top_level}).data
+            return {e["uuid"] for e in results["results"]}
+
+        self.assertEqual(
+            uuids(solved="true"),
+            {str(self.own_event.uuid), str(self.other_event.uuid)},
+        )
+        self.assertEqual(uuids(solved_recurrences="true"), {str(self.own_event.uuid)})
+        self.assertEqual(
+            uuids(solved_recurrences="false", solved="true"),
+            {str(self.other_event.uuid)},
+        )
+        self.assertNotIn(str(self.own_event.uuid), uuids(solved="false"))
 
     def test_filter_by_solved(self):
         self.mark(self.own_event)
@@ -549,6 +900,65 @@ class EventSolvedMarkTestCase(APITestCase):
             self.other_event.solved_marks.get().contact, self.other_contact
         )
 
+    def test_shared_case_tells_only_how_many_events_were_left_out(self):
+        """
+        A network admin may know that the case holds events that are not
+        theirs, and how many: nothing else about them is in the answer.
+        """
+        foreign = (
+            str(self.other_event.uuid),
+            "192.168",
+            self.other_network.network_entity.name,
+            self.other_contact.name,
+            self.other_user.username,
+        )
+        self.mark(self.other_event, self.other_client)
+
+        # Through their API and through the one of the analysts
+        for network_admin, action, counted in (
+            (True, "mark", {"marked": 1, "already_solved": 0, "skipped": 1}),
+            (False, "mark", {"marked": 0, "already_solved": 1, "skipped": 1}),
+            (True, "unmark", {"unmarked": 1, "not_solved": 0, "skipped": 1}),
+            (False, "unmark", {"unmarked": 0, "not_solved": 1, "skipped": 1}),
+        ):
+            response = self.client.post(
+                self.case_url(self.shared_case, action, network_admin)
+            )
+
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            self.assertEqual(response.data, counted)
+            for value in response.data.values():
+                self.assertIs(type(value), int)
+            body = response.content.decode()
+            for value in foreign:
+                self.assertNotIn(value, body)
+        # And the event of the other network was not touched
+        self.assert_solved(self.other_event)
+        self.assertEqual(self.other_event.solved_marks.get().user, self.other_user)
+
+    def test_merged_events_of_a_case_are_neither_counted_nor_skipped(self):
+        """
+        A merged event that stayed in the case has no mark of its own: the
+        case does not count it, so marking every event reaches the total.
+        """
+        child = self.create_event("10.10.1.1")
+        Event.objects.filter(pk=child.pk).update(case=self.own_case)
+
+        response = self.client.post(self.case_url(self.own_case))
+
+        self.assertEqual(
+            response.data, {"marked": 2, "already_solved": 0, "skipped": 0}
+        )
+        self.assert_solved(child, False)
+        for client, basename in (
+            (self.client, "networkadmincase"),
+            (self.analyst_client, "case"),
+        ):
+            data = client.get(
+                reverse(f"{basename}-detail", kwargs={"pk": self.own_case.pk})
+            ).data
+            self.assertEqual((data["events_solved"], data["events_total"]), (2, 2))
+
     def test_network_admin_unmarks_the_events_of_their_case(self):
         self.client.post(self.case_url(self.shared_case))
         self.other_client.post(self.case_url(self.shared_case))
@@ -617,6 +1027,66 @@ class EventSolvedMarkTestCase(APITestCase):
         self.own_case.refresh_from_db()
         self.assertEqual(self.own_case.state, closed)
 
+    def test_events_of_a_closed_case_are_unmarked_too(self):
+        self.client.post(self.case_url(self.own_case))
+        closed = State.objects.get(slug="closed")
+        Case.objects.filter(pk=self.own_case.pk).update(state=closed)
+
+        response = self.client.post(self.case_url(self.own_case, "unmark"))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["unmarked"], 2)
+        self.assert_solved(self.own_event, False)
+        self.own_case.refresh_from_db()
+        self.assertEqual(self.own_case.state, closed)
+
+    def test_blocked_solved_date_refuses_the_mark_whole(self):
+        """
+        With the date among the blocked fields of the events, the events of a
+        closed case are neither marked nor left half marked.
+        """
+        closed = State.objects.get(slug="closed")
+        self.assertTrue(closed.blocked)
+        Case.objects.filter(pk=self.own_case.pk).update(state=closed)
+
+        for exception in (True, False):
+            with override_config(
+                BLOCKED_FIELDS_EVENT="solved_date", BLOCKED_FIELDS_EXCEPTION=exception
+            ):
+                for response in (
+                    self.mark(self.own_event),
+                    self.client.post(self.case_url(self.own_case)),
+                ):
+                    self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                    self.assertIn("solved_date", response.data)
+            self.assert_solved(self.own_event, False)
+            self.assert_solved(self.own_event_2, False)
+
+    def test_blocked_event_is_unmarked_when_whoever_marked_it_is_deleted(self):
+        """
+        The blocked date refuses that the mark is deleted, not that it goes
+        with its contact: the contact is deleted and the event is not left
+        solved by nobody.
+        """
+        self.mark(self.own_event)
+        mark = self.own_event.solved_marks.get()
+        closed = State.objects.get(slug="closed")
+        Case.objects.filter(pk=self.own_case.pk).update(state=closed)
+
+        with override_config(
+            BLOCKED_FIELDS_EVENT="solved_date", BLOCKED_FIELDS_EXCEPTION=True
+        ):
+            response = self.analyst_client.delete(
+                reverse("solvedmark-detail", kwargs={"pk": mark.pk})
+            )
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assert_solved(self.own_event)
+
+            self.contact.delete()
+
+        self.assertFalse(Contact.objects.filter(pk=self.contact.pk).exists())
+        self.assert_solved(self.own_event, False)
+
     def test_case_tells_how_many_of_its_events_are_solved(self):
         """
         A network admin is told about the events of their networks only, an
@@ -649,10 +1119,20 @@ class EventSolvedMarkTestCase(APITestCase):
 
     # Events marked before the date existed
 
+    @staticmethod
+    def legacy_mark(event, user):
+        """
+        A mark as they were before the date existed: the row and the tag,
+        written without going through the model.
+        """
+        (mark,) = SolvedMark.objects.bulk_create([SolvedMark(event=event, user=user)])
+        event.tags.add("solved")
+        return mark
+
     def test_migration_gives_the_date_of_the_mark_to_the_events_already_marked(self):
         migration = import_module("ngen.migrations.0040_event_solved_date")
-        first = SolvedMark.objects.create(event=self.own_event, user=self.user)
-        SolvedMark.objects.create(event=self.own_event, user=self.analyst)
+        first = self.legacy_mark(self.own_event, self.user)
+        self.legacy_mark(self.own_event, self.analyst)
         self.mark(self.own_event_2)
         self.own_event_2.refresh_from_db()
         solved_date = self.own_event_2.solved_date
@@ -665,3 +1145,55 @@ class EventSolvedMarkTestCase(APITestCase):
         self.assertEqual(self.own_event.solved_date, first.created)
         self.assertEqual(self.own_event_2.solved_date, solved_date)
         self.assertIsNone(self.own_event_3.solved_date)
+
+    def test_merged_event_marked_before_the_date_existed_can_be_unmarked(self):
+        """
+        A merged event could be marked before: the migration gives it the
+        date of its mark, and the mark is not left stuck on it.
+        """
+        migration = import_module("ngen.migrations.0040_event_solved_date")
+        for client, network_admin in (
+            (self.client, True),
+            (self.analyst_client, False),
+        ):
+            child = self.create_event("10.10.1.1")
+            self.assertEqual(child.parent, self.own_event)
+            mark = self.legacy_mark(child, self.user)
+
+            migration.copy_solved_marks(apps, None)
+
+            child.refresh_from_db()
+            self.assertEqual(child.solved_date, mark.created)
+
+            response = client.post(self.event_url(child, "unmark", network_admin))
+
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            self.assert_solved(child, False)
+            self.assert_solved(self.own_event, False)
+
+    def test_old_merged_event_that_validation_would_move_can_be_unmarked(self):
+        """
+        Saving an old event whole fills its initial taxonomy and follows the
+        alias its taxonomy became, which a merged event refuses: only the
+        date is written, and the change reaches the audit log all the same.
+        """
+        child = self.create_event("10.10.1.1")
+        mark = self.legacy_mark(child, self.user)
+        alias = Taxonomy.objects.create(name="Alias of copyright", type="incident")
+        Taxonomy.objects.filter(pk=alias.pk).update(alias_of=child.taxonomy)
+        Event.objects.filter(pk=child.pk).update(
+            solved_date=mark.created, initial_taxonomy_slug="", taxonomy=alias
+        )
+
+        response = self.analyst_client.post(
+            self.event_url(child, "unmark", network_admin=False)
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assert_solved(child, False)
+        self.assertEqual(child.taxonomy, alias)
+        self.assertEqual(child.initial_taxonomy_slug, "")
+        entry = self.solved_entry(child)
+        self.assertEqual(entry.actor, self.analyst)
+        self.assertEqual(set(entry.changes_dict), {"solved_date"})
+        self.assertEqual(entry.changes_dict["solved_date"][1], "None")

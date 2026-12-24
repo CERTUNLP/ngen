@@ -1,3 +1,5 @@
+import copy
+import json
 import re
 import logging
 from typing import Collection
@@ -7,6 +9,8 @@ from datetime import timedelta, datetime
 from email.utils import make_msgid
 from pathlib import Path
 
+from auditlog.diff import model_instance_diff
+from auditlog.models import LogEntry
 from comment.models import Comment
 from constance import config
 from django.contrib.contenttypes.fields import GenericForeignKey
@@ -14,9 +18,11 @@ from django.contrib.contenttypes.fields import GenericRelation
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.core.mail import DNS_NAME
-from django.db import models
+from django.db import models, transaction
 from django.db.models import Count, OuterRef, Q, Subquery
 from django.db.models.functions import Coalesce
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
 from django.utils import timezone
 from django.utils.translation import gettext_lazy
 from django_lifecycle import (
@@ -298,11 +304,19 @@ class Case(
             ):
                 self.communicate_update()
 
+    def markable_events(self):
+        """
+        The events of the case that hold a solved mark of their own: a merged
+        event is stood for by the one it was merged into. They are the ones
+        the case counts and the ones its actions go through.
+        """
+        return self.events.filter(parent__isnull=True)
+
     def solvable_events(self, user):
         """
         The events of the case the user may mark as solved.
         """
-        return Event.solvable_by(user, self.events.filter(parent__isnull=True))
+        return Event.solvable_by(user, self.markable_events())
 
     def mark_events_as_solved(self, user):
         """
@@ -312,12 +326,13 @@ class Case(
         """
         result = {"marked": 0, "already_solved": 0}
         events = self.solvable_events(user)
-        for event in events.select_for_update(of=("self",)):
-            marked = event.mark_as_solved(
-                user=user, contact=event.solved_by_contact(user)
-            )
-            result["marked" if marked else "already_solved"] += 1
-        result["skipped"] = self.events.count() - events.count()
+        with transaction.atomic():
+            for event in events.select_for_update(of=("self",)):
+                marked = event.mark_as_solved(
+                    user=user, contact=event.solved_by_contact(user)
+                )
+                result["marked" if marked else "already_solved"] += 1
+        result["skipped"] = self.markable_events().count() - events.count()
         return result
 
     def unmark_events_as_solved(self, user):
@@ -326,10 +341,11 @@ class Case(
         """
         result = {"unmarked": 0, "not_solved": 0}
         events = self.solvable_events(user)
-        for event in events.select_for_update(of=("self",)):
-            unmarked = event.unmark_as_solved()
-            result["unmarked" if unmarked else "not_solved"] += 1
-        result["skipped"] = self.events.count() - events.count()
+        with transaction.atomic():
+            for event in events.select_for_update(of=("self",)):
+                unmarked = event.unmark_as_solved()
+                result["unmarked" if unmarked else "not_solved"] += 1
+        result["skipped"] = self.markable_events().count() - events.count()
         return result
 
     @classmethod
@@ -337,9 +353,10 @@ class Case(
         """
         Annotates `events_total_count` and `events_solved_count`: the events
         of the case and how many of them are marked as solved. With a user,
-        only the events of the networks the user is a contact of.
+        only the events of the networks the user is a contact of. Merged
+        events are not counted: they have no mark of their own.
         """
-        events = Event.objects.filter(case=OuterRef("pk"))
+        events = Event.objects.filter(case=OuterRef("pk"), parent__isnull=True)
         if user is not None:
             events = events.filter(
                 pk__in=Event.objects.filter(network__contacts__users=user).values("pk")
@@ -370,7 +387,7 @@ class Case(
         total = getattr(self, "events_total_count", None)
         solved = getattr(self, "events_solved_count", None)
         if total is None or solved is None:
-            events = self.events.all()
+            events = self.markable_events()
             if user is not None:
                 events = events.filter(
                     pk__in=Event.objects.filter(network__contacts__users=user).values(
@@ -1071,8 +1088,9 @@ class Event(
 
     def check_solved_mark_holder(self):
         """
-        The mark belongs to the event that stands for its merged ones, and a
-        merged event cannot be modified.
+        The mark belongs to the event that stands for its merged ones: a
+        merged event is not marked on its own. The mark it already held
+        when it was merged stays, and may only be taken away.
         """
         if self.parent_id is not None:
             raise ValidationError(
@@ -1083,6 +1101,74 @@ class Event(
                 }
             )
 
+    def sync_solved_mark(self, check_blocked=True):
+        """
+        Brings the solved date of the event in line with its marks,
+        whichever way they were written, and the `solved` tag with the date:
+        an event with a mark is solved since its oldest one, an event without
+        marks is not solved, and a merged event is never marked. Returns
+        False when the date was already the one of its marks.
+
+        Only the date is written, and logged as save() does. Saving the event
+        whole would validate it again, which may move other fields of an old
+        event (its taxonomy, when it became an alias) and a merged event
+        refuses that, and it would write over whatever another request
+        changed in the event meanwhile.
+        """
+        with transaction.atomic():
+            # Locked and read again: the marks may be written by two requests
+            # at once, and the event in memory may be older than its marks.
+            # no_key: the rows of the marks being written hold a key share
+            # lock on the event, which a plain FOR UPDATE would wait for
+            self.solved_date = (
+                Event.objects.select_for_update(of=("self",), no_key=True)
+                .filter(pk=self.pk)
+                .order_by()
+                .values_list("solved_date", flat=True)
+                .first()
+            )
+            mark = self.solved_marks.order_by("created", "id").first()
+            if mark is not None and self.parent_id is not None and not self.solved_date:
+                # A merged event is not marked, whatever marks it holds
+                self.tags.remove("solved")
+                return False
+            solved_date = mark.created if mark is not None else None
+            if self.solved_date == solved_date:
+                return False
+            if check_blocked and self.blocked and "solved_date" in self.blocked_fields:
+                raise ValidationError(
+                    {
+                        "solved_date": gettext_lazy(
+                            "The solved mark of a blocked event can't be modified"
+                        )
+                    }
+                )
+            before = copy.copy(self)
+            self.solved_date = solved_date
+            self.modified = timezone.now()
+            Event.objects.filter(pk=self.pk).update(
+                solved_date=self.solved_date, modified=self.modified
+            )
+            # What was written is what the event has now, also for the hooks
+            # that compare it with what was loaded if it is saved afterwards
+            initial_state = getattr(self, "_initial_state", None)
+            if isinstance(initial_state, dict):
+                initial_state.update(
+                    solved_date=self.solved_date, modified=self.modified
+                )
+            if mark is not None:
+                self.tags.add("solved")
+            else:
+                self.tags.remove("solved")
+            LogEntry.objects.log_create(
+                self,
+                action=LogEntry.Action.UPDATE,
+                changes=json.dumps(
+                    model_instance_diff(before, self, fields_to_check=["solved_date"])
+                ),
+            )
+        return True
+
     def mark_as_solved(self, user=None, contact=None, contact_info=None):
         """
         Marks the event as solved. Nothing is written on its merged events:
@@ -1091,31 +1177,28 @@ class Event(
         self.check_solved_mark_holder()
         if self.solved_date:
             return False
-        # A mark left without its date tells who marked it before: the new
-        # one replaces it
-        for mark in self.solved_marks.all():
-            mark.delete()
-        ngen.models.SolvedMark.objects.create(
-            event=self, user=user, contact=contact, contact_info=contact_info
-        )
-        self.tags.add("solved")
-        self.solved_date = timezone.now()
-        # save() and not update(): the change has to reach the audit log
-        self.save()
+        with transaction.atomic():
+            # A mark left without its date tells who marked it before: the
+            # new one replaces it
+            self.solved_marks.all().delete()
+            # The mark gives the event its date and its tag
+            ngen.models.SolvedMark.objects.create(
+                event=self, user=user, contact=contact, contact_info=contact_info
+            )
         return True
 
     def unmark_as_solved(self):
         """
-        Takes the solved mark from the event. Returns False when it had none.
+        Takes the solved mark from the event, also from a merged one that
+        still holds the mark it had. Returns False when it had none.
         """
-        self.check_solved_mark_holder()
         if not self.solved_date:
             return False
-        for mark in self.solved_marks.all():
-            mark.delete()
-        self.tags.remove("solved")
-        self.solved_date = None
-        self.save()
+        with transaction.atomic():
+            # All at once: the event is brought in line when none is left
+            self.solved_marks.all().delete()
+            # In memory too, and an event left with the date and no mark
+            self.sync_solved_mark()
         return True
 
     @staticmethod
@@ -1386,4 +1469,79 @@ class SolvedMark(AuditModelMixin, ValidationModelMixin):
     def full_clean(self, *args, **kwargs):
         super().full_clean(*args, **kwargs)
         if not self.contact and not self.user and not self.contact_info:
-            raise ValidationError("Contact, User or Contact Info must be set")
+            raise ValidationError(
+                {"__all__": gettext_lazy("Contact, User or Contact Info must be set")}
+            )
+        if self.event_id != self.saved_event_id():
+            # A new mark, or one moved to another event
+            try:
+                self.event.check_solved_mark_holder()
+            except ValidationError as error:
+                raise ValidationError({"event": error.messages})
+
+    @classmethod
+    def from_db(cls, db, field_names, values):
+        instance = super().from_db(db, field_names, values)
+        if "event_id" in field_names:
+            instance._saved_event_id = instance.event_id
+        return instance
+
+    def saved_event_id(self):
+        """
+        The event the mark is stored with, None for a mark not saved yet.
+        """
+        if self._state.adding:
+            return None
+        if not hasattr(self, "_saved_event_id"):
+            # Loaded without its event
+            self._saved_event_id = (
+                SolvedMark.objects.filter(pk=self.pk)
+                .values_list("event_id", flat=True)
+                .first()
+            )
+        return self._saved_event_id
+
+    def save(self, *args, **kwargs):
+        """
+        A mark written by any path, the actions of the event or the API of
+        the marks, leaves the date and the tag of its event in line with it.
+        Deleting it does the same, see solved_mark_deleted.
+        """
+        with transaction.atomic():
+            previous = self.saved_event_id()
+            super().save(*args, **kwargs)
+            self.event.sync_solved_mark()
+            if previous is not None and previous != self.event_id:
+                Event.objects.get(pk=previous).sync_solved_mark()
+        self._saved_event_id = self.event_id
+
+    def delete(self, *args, **kwargs):
+        # A savepoint of its own: what a blocked event refuses undoes the
+        # delete alone, not the transaction it was asked in
+        with transaction.atomic():
+            return super().delete(*args, **kwargs)
+
+
+@receiver(post_delete, sender=SolvedMark)
+def solved_mark_deleted(sender, instance, origin=None, **kwargs):
+    """
+    A mark deleted by any path, also the ones that go with the contact or the
+    user who set them, leaves the date and the tag of its event in line. The
+    marks that go with their own event have nothing left to bring in line.
+
+    What a blocked event refuses is raised from inside the delete: marks
+    deleted in bulk within a transaction need a savepoint of their own to go
+    on after it, as SolvedMark.delete() and the actions of the event have.
+    """
+    deleted = origin.model if isinstance(origin, models.QuerySet) else type(origin)
+    if issubclass(deleted, Event):
+        return
+    if SolvedMark.event.is_cached(instance):
+        event = instance.event
+    else:
+        event = Event.objects.filter(pk=instance.event_id).first()
+    if event is not None:
+        # A blocked event refuses that its marks are deleted, but not that
+        # they go with whoever set them: the contact or the user is deleted
+        # all the same, and the event is not left solved by nobody
+        event.sync_solved_mark(check_blocked=issubclass(deleted, SolvedMark))

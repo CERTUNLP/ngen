@@ -627,6 +627,14 @@ msgid "A merged event is not marked as solved on its own: the mark belongs to th
 msgstr "Un evento fusionado no se marca como resuelto por separado: la marca es del evento en el que fue fusionado."
 
 #: ngen/models/case.py
+msgid "The solved mark of a blocked event can't be modified"
+msgstr "La marca de resuelto de un evento bloqueado no se puede modificar"
+
+#: ngen/models/case.py
+msgid "Contact, User or Contact Info must be set"
+msgstr "Hay que indicar el contacto, el usuario o la información de contacto"
+
+#: ngen/models/case.py
 msgid "When the event was marked as solved, empty while it is not. The mark belongs to the event that stands for its merged ones."
 msgstr "Cuándo se marcó el evento como resuelto; vacío si no lo está. La marca es del evento que representa a sus fusionados."
 

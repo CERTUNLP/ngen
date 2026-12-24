@@ -146,8 +146,10 @@ class EventSerializer(
         """
         if not obj.pk or not obj.solved_date:
             return None
-        # all() and not first(): it uses the marks the view prefetched
-        for mark in obj.solved_marks.all():
+        # all() and not first(): it uses the marks the view prefetched. The
+        # oldest one, which is the one that gives the event its date
+        marks = sorted(obj.solved_marks.all(), key=lambda mark: (mark.created, mark.pk))
+        for mark in marks[:1]:
             if mark.user:
                 return mark.user.username
             if mark.contact:
