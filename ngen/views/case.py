@@ -16,6 +16,7 @@ from ngen.filters import (
     NetworkAdminEventFilter,
     NgenSearchFilter,
 )
+from ngen.serializers.case import network_admin_cases
 from ngen.tasks import create_cases_for_matching_events
 from ngen.tasks import retest_event_kintun
 from ngen.views.communication_channel import BaseCommunicationChannelsViewSet
@@ -53,9 +54,7 @@ class NetworkAdminEvidenceViewSet(EvidenceViewSet):
         events = models.Event.objects.filter(network__contacts__users=user).values_list(
             "id", flat=True
         )
-        cases = models.Case.objects.filter(
-            events__network__contacts__users=user
-        ).values_list("id", flat=True)
+        cases = network_admin_cases(user).values_list("id", flat=True)
         return (
             queryset.filter(content_type=event_ct, object_id__in=events)
             | queryset.filter(content_type=case_ct, object_id__in=cases)
@@ -412,9 +411,8 @@ class NetworkAdminCaseViewSet(WithoutCommunicationChannels, CaseViewSet):
     }
 
     def get_queryset(self):
-        queryset = super().get_queryset()
-        user = self.request.user
-        return queryset.filter(events__network__contacts__users=user).distinct()
+        # distinct: the filters by address join the events
+        return network_admin_cases(self.request.user, super().get_queryset()).distinct()
 
 
 class CaseTemplateViewSet(viewsets.ModelViewSet):

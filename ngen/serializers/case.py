@@ -1,6 +1,7 @@
 from comment.models import Comment
 from constance import config
 from django.contrib.contenttypes.models import ContentType
+from django.db.models import Q
 from django.utils.translation import gettext
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
@@ -36,6 +37,18 @@ def network_admin_detail_link(obj, request=None):
 
 def network_admin_detail_links(objs, request=None):
     return [network_admin_detail_link(obj, request) for obj in objs]
+
+
+def network_admin_cases(user, queryset=None):
+    """
+    The cases a network admin may read: the ones holding an event of their
+    networks, and the cases merged into those. A merge moves the events of
+    the child to the parent, so a merged case has none left to be seen by.
+    It goes down only: the parent of a case of theirs is not theirs for it.
+    """
+    queryset = models.Case.objects.all() if queryset is None else queryset
+    own = models.Case.objects.filter(events__network__contacts__users=user).values("pk")
+    return queryset.filter(Q(pk__in=own) | Q(parent__in=own))
 
 
 class EventSerializer(
@@ -468,9 +481,9 @@ class NetworkAdminCaseSerializer(CaseSerializer):
     # built for every event of the case
     events = serializers.SerializerMethodField()
     evidence_events = serializers.SerializerMethodField()
-    # Same for the cases merged with this one: only those with an event of
-    # theirs can be read, the others would be identifiers of cases they must
-    # not know about
+    # The cases merged into this one are told when the case is theirs. The
+    # case it was merged into is told only when it holds an event of theirs:
+    # being able to read a child does not give the parent
     children = serializers.SerializerMethodField()
     parent = serializers.SerializerMethodField()
 
@@ -512,8 +525,10 @@ class NetworkAdminCaseSerializer(CaseSerializer):
         return network_admin_detail_link(parent, self.context["request"])
 
     def get_children(self, obj):
+        # the cases merged into one of theirs are theirs to read
+        children = network_admin_cases(self.context["request"].user, obj.children.all())
         return network_admin_detail_links(
-            self.own_cases(obj.children.all()), self.context["request"]
+            children.order_by("id"), self.context["request"]
         )
 
     def get_events(self, obj):
