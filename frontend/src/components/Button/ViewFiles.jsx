@@ -56,9 +56,21 @@ const ViewFiles = (props) => {
     }
   };
 
-  // A signed link lasts an hour: the file is opened with a fresh one, so a
-  // page left open for longer still opens it. The tab is opened first, in
-  // the click, or the browser would block it
+  // The api sends the file as a download, so following its link leaves the
+  // page where it is: no tab is opened, and there is nothing for a popup
+  // blocker to stop
+  const download = (href) => {
+    const anchor = document.createElement("a");
+    anchor.href = href;
+    anchor.rel = "noopener noreferrer";
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+  };
+
+  // A signed link expires: the file is asked for with a fresh one, so a page
+  // left open for longer still gets it. Without an answer from the api the
+  // link the card already has is tried
   const openFile = (event) => {
     const link = event.currentTarget;
     const evidenceUrl = link.dataset.evidence;
@@ -66,18 +78,11 @@ const ViewFiles = (props) => {
       return;
     }
     event.preventDefault();
-    const tab = window.open("", "_blank");
-    if (!tab) {
-      return;
-    }
-    tab.opener = null;
+    const known = link.href;
     getEvidence(evidenceUrl)
-      .then((response) => {
-        tab.location = response.data.file;
-      })
-      .catch(() => {
-        tab.location = link.href;
-      });
+      .then((response) => response.data.file || known)
+      .catch(() => known)
+      .then(download);
   };
 
   const fileIcon = getFileIcon(props.file?.mime, props.file?.type);
