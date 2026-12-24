@@ -417,6 +417,9 @@ class CaseTemplateViewSet(viewsets.ModelViewSet):
         "matching_events_without_case_count",
         "active",
     ]
+    # Without a default order the database answers in whatever order it likes,
+    # and the pages of the list are not stable from one request to the next
+    ordering = ["id"]
     serializer_class = serializers.CaseTemplateSerializer
     permission_classes = [CustomModelPermissions]
 
