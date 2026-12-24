@@ -910,3 +910,86 @@ class TestRdapLookup(TestCase):
                 "www.example.com", scope="external"
             )
         self.assertEqual(result["solved_domain"]["query"], "93.184.216.34")
+
+
+class TestLookupPermissionsMigration(TestCase):
+    """
+    0047 brings the lookup permissions to the groups of an installation that
+    is already running, where the fixture of the groups is not loaded again.
+    """
+
+    CODENAMES = {"can_do_whois", "can_do_whois_full"}
+
+    def setUp(self):
+        self.migration = import_module("ngen.migrations.0047_grant_lookup_permissions")
+
+    def grant(self):
+        self.migration.grant_the_lookup_to_the_shipped_groups(apps, None)
+
+    def lookup_permissions(self, group):
+        return set(
+            group.permissions.filter(codename__in=self.CODENAMES).values_list(
+                "codename", flat=True
+            )
+        )
+
+    def test_the_shipped_groups_get_the_lookup_and_no_other_group(self):
+        view_event = Permission.objects.get(codename="view_event")
+        shipped = [Group.objects.create(name=name) for name in ("Administrator", "Analist")]
+        shipped[0].permissions.add(view_event)
+        others = [
+            Group.objects.create(name=name)
+            for name in ("Incident Responder", "Network Admin", "Made by hand")
+        ]
+        self.grant()
+        # and again: nothing is granted twice nor fails
+        self.grant()
+        for group in shipped:
+            self.assertEqual(self.lookup_permissions(group), self.CODENAMES)
+        # what a group already held is kept
+        self.assertIn(view_event, shipped[0].permissions.all())
+        self.assertEqual(shipped[0].permissions.count(), 3)
+        for group in others:
+            self.assertEqual(group.permissions.count(), 0)
+
+    def test_a_group_that_is_not_there_is_skipped(self):
+        analist = Group.objects.create(name="Analist")
+        self.grant()
+        self.assertEqual(self.lookup_permissions(analist), self.CODENAMES)
+        self.assertFalse(Group.objects.filter(name="Administrator").exists())
+        Group.objects.all().delete()
+        self.grant()
+        self.assertFalse(Group.objects.exists())
+
+    def test_the_permissions_are_created_when_they_are_not_there_yet(self):
+        # as on the run that applies 0041 and 0047 together: the permissions
+        # of a model are created after the migrations
+        Permission.objects.filter(codename__in=self.CODENAMES).delete()
+        analist = Group.objects.create(name="Analist")
+        self.grant()
+        self.assertEqual(self.lookup_permissions(analist), self.CODENAMES)
+        for codename, name in self.migration.LOOKUP_PERMISSIONS.items():
+            permission = Permission.objects.get(codename=codename)
+            self.assertEqual(permission.content_type.model, "custompermissionsupport")
+            self.assertEqual(permission.name, name)
+            # the name the model gives it, so that migrate changes nothing
+            self.assertIn(
+                (codename, name), CustomPermissionSupport._meta.permissions
+            )
+
+    def test_the_migration_knows_the_groups_of_the_fixture(self):
+        call_command("loaddata", "group", verbosity=0)
+        holders = {
+            group.name
+            for group in Group.objects.all()
+            if self.lookup_permissions(group) == self.CODENAMES
+        }
+        self.assertEqual(holders, set(self.migration.SHIPPED_GROUPS))
+        # the fixture gives the lookup whole or not at all
+        for group in Group.objects.exclude(name__in=holders):
+            self.assertEqual(self.lookup_permissions(group), set())
+
+    def test_it_follows_the_migration_that_defines_the_permissions(self):
+        self.assertIn(
+            ("ngen", "0041_lookup_permissions"), self.migration.Migration.dependencies
+        )
