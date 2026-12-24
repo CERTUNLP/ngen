@@ -42,10 +42,12 @@ def _advisory_unlock(key: int) -> None:
         cursor.execute("SELECT pg_advisory_unlock(%s)", [key])
 
 
-# Longest note recorded per bounce on the returned message, and how many
-# bounce notes one message keeps (see _record_bounce_errors).
+# Longest note recorded per bounce on the returned message (see
+# _prepare_bounce_notes), how many bounce notes one message keeps and how many
+# pending notes one run writes (see _record_bounce_errors).
 BOUNCE_NOTE_MAX = 1000
 BOUNCE_NOTES_PER_MESSAGE = 20
+BOUNCE_NOTES_PER_RUN = 200
 BOUNCE_NOTE_PREFIX = "Bounce "
 
 
@@ -62,9 +64,14 @@ def _bounced_originals(message_ids):
     """
     sender = (config.EMAIL_SENDER or "").strip().lower()
     originals = {}
-    for o in ngen.models.EmailMessage.objects.filter(
-        message_id__in=set(message_ids)
-    ).order_by("created", "id"):
+    message_ids = set(message_ids)
+    if not message_ids:
+        return {}
+    for o in (
+        ngen.models.EmailMessage.objects.filter(message_id__in=message_ids)
+        .defer("body", "body_html")
+        .order_by("created", "id")
+    ):
         kept = originals.get(o.message_id)
         if kept is None or (sender not in _addresses(kept.senders) and sender in _addresses(o.senders)):
             originals[o.message_id] = o
@@ -161,8 +168,8 @@ def _record_bounce_errors():
     ``_prepare_bounce_notes``), not from the messages just fetched: the bounce
     is marked read and never fetched again, so a note that could not be written
     (e.g. a database error) stays on its bounce and is written by a later run.
-    The note is appended and the bounce cleared in one transaction, so it is
-    written once.
+    The note is appended and the bounce cleared in one transaction, and a note
+    the original already carries is not appended again, so it is written once.
 
     One line per bounce, appended: a message to several recipients may come
     back in several bounces (one per remote server), and none of them must
@@ -171,15 +178,18 @@ def _record_bounce_errors():
     meanwhile is kept. (async_send_email does not take that lock: a send that
     is retried after its bounce arrived may still clear the note.)
 
-    Never raises: a note left pending is retried by the next run.
+    Never raises, whatever fails (it runs when the task is already ending): a
+    note left pending is retried by the next run.
     """
     EmailMessage = ngen.models.EmailMessage
     try:
         pending = list(
-            EmailMessage.objects.filter(pending_bounce_note__isnull=False).order_by("id")
+            EmailMessage.objects.filter(pending_bounce_note__isnull=False)
+            .only("id", "message_id", "parent_message_id", "pending_bounce_note")
+            .order_by("id")[:BOUNCE_NOTES_PER_RUN]
         )
         originals = _bounced_originals(b.parent_message_id for b in pending)
-    except DatabaseError:
+    except Exception:
         logger.exception("retrieve_emails: could not read the pending bounce notes")
         return
     for bounce in pending:
@@ -198,9 +208,17 @@ def _record_bounce_errors():
                     if original is not None
                     else None
                 )
-                if current is None:  # deleted meanwhile: nothing left to note it on
+                if current is None:
+                    logger.warning(
+                        "retrieve_emails: the message bounce %s reports on is gone, note dropped",
+                        bounce.message_id,
+                    )
                     continue
                 lines = (current.last_error or "").split("\n")
+                if bounce.pending_bounce_note in lines:
+                    # Already there: the pending note was written back by a
+                    # save of a stale copy of the bounce.
+                    continue
                 if sum(1 for line in lines if line.startswith(BOUNCE_NOTE_PREFIX)) >= BOUNCE_NOTES_PER_MESSAGE:
                     logger.info(
                         "retrieve_emails: message id=%s already has %s bounce notes, skipping %s",
@@ -213,7 +231,7 @@ def _record_bounce_errors():
                     filter(None, [current.last_error, bounce.pending_bounce_note])
                 )
                 current.save(update_fields=["last_error"])
-        except DatabaseError:
+        except Exception:
             logger.exception(
                 "retrieve_emails: could not record bounce %s on message id=%s, will retry",
                 bounce.message_id,
@@ -1062,10 +1080,6 @@ def retrieve_emails():
                 "retrieve_emails: marked %s emails as read", len(unread_emails)
             )
 
-        # On every run, not only when there is new mail: a note that an earlier
-        # run could not write is still waiting on its bounce.
-        _record_bounce_errors()
-
         return {
             "status": "success",
             "message": f"{len(unread_emails)} new email/s stored",
@@ -1088,6 +1102,10 @@ def retrieve_emails():
         }
 
     finally:
+        # On every run, also with no new mail or with the mail server down: a
+        # note that an earlier run could not write is still waiting on its
+        # bounce, and writing it needs the database only.
+        _record_bounce_errors()
         try:
             if email_client:
                 email_client.logout()

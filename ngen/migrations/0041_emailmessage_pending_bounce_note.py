@@ -11,7 +11,7 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name='emailmessage',
             name='pending_bounce_note',
-            field=models.TextField(blank=True, editable=False, help_text='On a bounce: the failure still to be noted on the message it reports on (its last_error). Emptied once noted.', null=True),
+            field=models.TextField(blank=True, editable=False, help_text='On a bounce: the failure still to be noted on the message it reports on (its last_error). Emptied once noted, or dropped when there is nothing to note it on.', null=True),
         ),
         migrations.AddIndex(
             model_name='emailmessage',

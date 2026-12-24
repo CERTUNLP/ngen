@@ -713,6 +713,8 @@ class TestRetrieveEmails(TasksTestCase):
                                  "Bounce <b1@mta>: a@fac1: 5.1.1"])
         # the bounces themselves are all stored and threaded
         self.assertEqual(EmailMessage.objects.filter(parent_message_id="<report@x>").count(), 4)
+        # the notes over the limit are dropped, not retried on every run
+        self.assertFalse(EmailMessage.objects.filter(pending_bounce_note__isnull=False).exists())
 
     @use_test_email_env()
     @patch("ngen.tasks.EmailClient")
@@ -766,6 +768,12 @@ class TestRetrieveEmails(TasksTestCase):
         self.assertEqual(stored.parent_message_id, "<report@x>")
         self.assertTrue(stored.is_bounce)  # still never replied to
         self.assertTrue(stored.last_error)
+        # and its failure is still noted on the report
+        self.assertIsNone(stored.pending_bounce_note)
+        self.assertEqual(
+            EmailMessage.objects.get(message_id="<report@x>").last_error,
+            "Bounce <bounce@mta>: a@fac1: 5.1.1",
+        )
 
     @use_test_email_env()
     @patch("ngen.tasks.EmailClient")
@@ -839,12 +847,73 @@ class TestRetrieveEmails(TasksTestCase):
             "Bounce <bounce@mta>: hidden@fac2: 5.1.1 user unknown",
         )
 
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    def test_original_deleted_while_noting_drops_the_note(self, mock_client):
+        """Deleted between looking the original up and locking it."""
+        original = self._report(to=("a@fac1",))
+        real_originals = tasks._bounced_originals
+        calls = []
+
+        def originals_then_delete(message_ids):
+            found = real_originals(message_ids)
+            calls.append(1)
+            if len(calls) == 2:  # the lookup of _record_bounce_errors
+                EmailMessage.objects.filter(pk=original.pk).delete()
+            return found
+
+        with patch("ngen.tasks._bounced_originals", side_effect=originals_then_delete):
+            instance, unread = self._fetch(mock_client, self._bounce("<report@x>", ["a@fac1: 5.1.1"]))
+
+        self.assertEqual(len(calls), 2)
+        self.assertIsNone(EmailMessage.objects.get(message_id="<bounce@mta>").pending_bounce_note)
+        instance.mark_emails_as_read.assert_called_once_with(unread)
+
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    def test_note_written_back_by_a_stale_save_is_not_appended_twice(self, mock_client):
+        self._report(to=("a@fac1",))
+        self._fetch(mock_client, self._bounce("<report@x>", ["a@fac1: 5.1.1"]))
+        note = "Bounce <bounce@mta>: a@fac1: 5.1.1"
+        # e.g. an api PATCH that loaded the bounce before its note was moved
+        EmailMessage.objects.filter(message_id="<bounce@mta>").update(pending_bounce_note=note)
+
+        self._fetch(mock_client)
+
+        self.assertEqual(EmailMessage.objects.get(message_id="<report@x>").last_error, note)
+        self.assertIsNone(EmailMessage.objects.get(message_id="<bounce@mta>").pending_bounce_note)
+
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    def test_pending_note_is_written_with_the_mail_server_down(self, mock_client):
+        self._report(to=("a@fac1",))
+        with self._failing_note_save():
+            self._fetch(mock_client, self._bounce("<report@x>", ["a@fac1: 5.1.1"]))
+
+        mock_client.side_effect = ConnectionRefusedError()
+        result = tasks.retrieve_emails()
+
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(
+            EmailMessage.objects.get(message_id="<report@x>").last_error,
+            "Bounce <bounce@mta>: a@fac1: 5.1.1",
+        )
+
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    def test_failure_reading_the_pending_notes_does_not_fail_the_run(self, mock_client):
+        mock_client.return_value.fetch_unread_emails.return_value = []
+        with patch("ngen.tasks._bounced_originals", side_effect=DatabaseError("gone")) as lookup:
+            result = tasks.retrieve_emails()
+        lookup.assert_called_once()
+        self.assertEqual(result["status"], "success")
+
     def _failing_note_save(self):
         """EmailMessage.save that fails, as the database would, when a note is written."""
         real_save = EmailMessage.save
 
         def save(message, *args, **kwargs):
-            if kwargs.get("update_fields") == ["last_error"]:
+            if set(kwargs.get("update_fields") or ()) == {"last_error"}:
                 raise DatabaseError("deadlock detected")
             return real_save(message, *args, **kwargs)
 
@@ -894,7 +963,7 @@ class TestRetrieveEmails(TasksTestCase):
         real_save = EmailMessage.save
 
         def save(message, *args, **kwargs):
-            if kwargs.get("update_fields") == ["last_error"] and message.pk != other.pk:
+            if set(kwargs.get("update_fields") or ()) == {"last_error"} and message.pk != other.pk:
                 raise DatabaseError("deadlock detected")
             return real_save(message, *args, **kwargs)
 

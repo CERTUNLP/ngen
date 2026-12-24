@@ -78,7 +78,8 @@ class EmailMessage(AuditModelMixin):
         editable=False,
         help_text=(
             "On a bounce: the failure still to be noted on the message it "
-            "reports on (its last_error). Emptied once noted."
+            "reports on (its last_error). Emptied once noted, or dropped when "
+            "there is nothing to note it on."
         ),
     )
 
