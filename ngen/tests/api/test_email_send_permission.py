@@ -4,6 +4,9 @@ mail on the wire, resending and retrying ask for send_emailmessage, discarding
 a pending message for discard_emailmessage and cancelling one on its way for
 cancel_emailmessage. Queueing (add) or editing (change) a message opens none
 of them.
+
+The queue is a panel to debug ngen, for an administrator: of the shipped
+groups only Administrator holds anything on email messages.
 """
 
 import json
@@ -56,9 +59,17 @@ ACTIONS = {
     "cancel": ("sending", "{pk}/cancel/", {"cancel_emailmessage"}, 200),
 }
 
-# The shipped groups that work the queue; every other one only reads it, if
-# anything
-QUEUE_GROUPS = {"Administrator", "Analist"}
+# The only shipped group that sees and works the queue
+QUEUE_GROUPS = {"Administrator"}
+
+# What the shipped groups held on email messages before the queue got
+# permissions of its own (ngen/fixtures/group.json on develop)
+BEFORE_THE_SPLIT = {
+    "Administrator": MODEL_PERMISSIONS,
+    "Analist": MODEL_PERMISSIONS,
+    "Incident Responder": MODEL_PERMISSIONS - {"add_emailmessage"},
+    "Network Admin": {"view_emailmessage"},
+}
 
 
 def user_with(username, *codenames, groups=()):
@@ -249,9 +260,8 @@ class TestEmailActionsPermissions(APITestCase):
 
 class TestShippedGroupsOnTheQueue(APITestCase):
     """
-    What each group of ngen/fixtures/group.json may do to the queue: the ones
-    that could send, discard and cancel before the permissions were split
-    (they hold add_emailmessage) still can, the others still cannot.
+    What each group of ngen/fixtures/group.json may do to the queue:
+    Administrator everything, the others nothing, not even reading it.
     """
 
     fixtures = FIXTURES
@@ -262,8 +272,8 @@ class TestShippedGroupsOnTheQueue(APITestCase):
 
     def test_the_fixture_has_the_groups_this_test_knows(self):
         names = set(Group.objects.values_list("name", flat=True))
-        self.assertTrue(QUEUE_GROUPS <= names, names)
-        self.assertTrue(names - QUEUE_GROUPS)
+        self.assertEqual(names, set(BEFORE_THE_SPLIT))
+        self.assertTrue(QUEUE_GROUPS < names)
 
     def test_every_action_for_every_group(self):
         for group in Group.objects.all():
@@ -276,7 +286,38 @@ class TestShippedGroupsOnTheQueue(APITestCase):
                     if not allowed:
                         self.assertFalse(handed_over)
 
-    def test_the_groups_that_queue_mail_hold_every_queue_permission(self):
+    def test_reading_the_queue_for_every_group(self):
+        message = make_email()
+        for group in Group.objects.all():
+            client = client_for(user_with(f"reader_{group.pk}", groups=[group]))
+            answer = 200 if group.name in QUEUE_GROUPS else 403
+            for url in (
+                "/api/emailmessage/",
+                f"/api/emailmessage/{message.pk}/",
+                "/api/emailmessage/stats/",
+                f"/api/emailmessage/{message.pk}/body/",
+                f"/api/emailmessage/{message.pk}/failmsg/",
+            ):
+                with self.subTest(group=group.name, url=url):
+                    self.assertEqual(client.get(url).status_code, answer)
+
+    def test_editing_and_deleting_a_message_for_every_group(self):
+        for group in Group.objects.all():
+            client = client_for(user_with(f"editor_{group.pk}", groups=[group]))
+            allowed = group.name in QUEUE_GROUPS
+            message = make_email()
+            url = f"/api/emailmessage/{message.pk}/"
+            with self.subTest(group=group.name):
+                response = client.patch(url, {"subject": "Edited"}, format="json")
+                self.assertEqual(response.status_code, 200 if allowed else 403)
+                self.assertEqual(
+                    client.delete(url).status_code, 204 if allowed else 403
+                )
+                self.assertEqual(
+                    EmailMessage.objects.filter(pk=message.pk).exists(), not allowed
+                )
+
+    def test_only_administrator_holds_anything_on_messages_in_the_fixture(self):
         # read from the file, as syncgroups does on a running installation
         path = os.path.join(apps.get_app_config("ngen").path, "fixtures", "group.json")
         with open(path, encoding="utf-8") as fixture:
@@ -285,19 +326,20 @@ class TestShippedGroupsOnTheQueue(APITestCase):
                 for g in json.load(fixture)
             }
         for name, codenames in groups.items():
-            for permission in QUEUE_PERMISSIONS:
-                with self.subTest(group=name, permission=permission):
-                    self.assertEqual(
-                        permission in codenames, "add_emailmessage" in codenames
-                    )
-            self.assertEqual("add_emailmessage" in codenames, name in QUEUE_GROUPS)
+            with self.subTest(group=name):
+                self.assertEqual(
+                    codenames & EVERY_PERMISSION,
+                    EVERY_PERMISSION if name in QUEUE_GROUPS else set(),
+                )
 
 
 class TestQueuePermissionsMigrations(TestCase):
     """
     Until the split, add_emailmessage was what let a group or a user send,
     discard and cancel: 0042 and 0045 grant the new permissions to whoever
-    holds it, in the shipped groups and in the ones made by hand.
+    holds it. 0046 then leaves the shipped groups other than Administrator
+    with nothing on email messages, and the groups made by hand and the
+    permissions a user holds directly as they are.
     """
 
     fixtures = FIXTURES
@@ -308,6 +350,8 @@ class TestQueuePermissionsMigrations(TestCase):
         send.grant_send_to_queuers(apps, None)
         rest = import_module("ngen.migrations.0045_email_discard_cancel_permissions")
         rest.grant_to_queuers(apps, None)
+        panel = import_module("ngen.migrations.0046_email_panel_administrator_only")
+        panel.keep_the_email_panel_for_administrators(apps, None)
 
     @staticmethod
     def group_with(name, *codenames):
@@ -317,16 +361,19 @@ class TestQueuePermissionsMigrations(TestCase):
         return group
 
     @staticmethod
-    def queue_permissions(holder):
+    def message_permissions(holder):
         if isinstance(holder, Group):
             permissions = holder.permissions
         else:
             permissions = holder.user_permissions
         return set(
-            permissions.filter(codename__in=QUEUE_PERMISSIONS).values_list(
+            permissions.filter(codename__in=EVERY_PERMISSION).values_list(
                 "codename", flat=True
             )
         )
+
+    def queue_permissions(self, holder):
+        return self.message_permissions(holder) & QUEUE_PERMISSIONS
 
     def test_whoever_queues_is_granted_every_queue_permission(self):
         group = self.group_with("queuer", "view_emailmessage", "add_emailmessage")
@@ -356,21 +403,45 @@ class TestQueuePermissionsMigrations(TestCase):
             )
         )
 
-    def test_the_groups_of_an_installation_from_before_the_split(self):
-        # the shipped groups as a running installation has them: without the
-        # new permissions, which only the fixture of this release carries
-        call_command("loaddata", "group", verbosity=0)
-        for group in Group.objects.all():
-            group.permissions.remove(
-                *Permission.objects.filter(codename__in=QUEUE_PERMISSIONS)
-            )
+    def test_the_shipped_groups_of_an_installation_from_before_the_split(self):
+        for name, codenames in BEFORE_THE_SPLIT.items():
+            self.group_with(name, "view_case", *codenames)
         self.migrate()
-        for group in Group.objects.all():
-            with self.subTest(group=group.name):
+        for name in BEFORE_THE_SPLIT:
+            group = Group.objects.get(name=name)
+            with self.subTest(group=name):
                 self.assertEqual(
-                    self.queue_permissions(group),
-                    QUEUE_PERMISSIONS if group.name in QUEUE_GROUPS else set(),
+                    self.message_permissions(group),
+                    EVERY_PERMISSION if name in QUEUE_GROUPS else set(),
                 )
+                # nothing else of the group is touched
+                self.assertTrue(group.permissions.filter(codename="view_case").exists())
+
+    def test_a_group_made_by_hand_keeps_what_it_holds_on_messages(self):
+        # even with the very permissions a shipped group loses
+        analysts = self.group_with("Analysts of the night shift", *MODEL_PERMISSIONS)
+        readers = self.group_with("Queue readers", "view_emailmessage")
+        self.migrate()
+        self.assertEqual(self.message_permissions(analysts), EVERY_PERMISSION)
+        self.assertEqual(self.message_permissions(readers), {"view_emailmessage"})
+
+    def test_what_a_user_holds_directly_is_kept(self):
+        # also for a member of a shipped group that loses it
+        analist = self.group_with("Analist", *MODEL_PERMISSIONS)
+        user = user_with("own", "view_emailmessage", "add_emailmessage")
+        user.groups.add(analist)
+        self.migrate()
+        self.assertEqual(self.message_permissions(analist), set())
+        self.assertEqual(
+            self.message_permissions(user),
+            {"view_emailmessage", "add_emailmessage"} | QUEUE_PERMISSIONS,
+        )
+
+    def test_a_shipped_group_that_was_deleted_or_renamed_is_not_missed(self):
+        renamed = self.group_with("Analyst", *MODEL_PERMISSIONS)
+        self.migrate()
+        self.assertFalse(Group.objects.filter(name="Analist").exists())
+        self.assertEqual(self.message_permissions(renamed), EVERY_PERMISSION)
 
     def test_the_permissions_are_created_where_they_do_not_exist_yet(self):
         # a migrate from before the release: the permissions of the model are
