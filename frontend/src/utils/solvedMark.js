@@ -9,15 +9,19 @@
 const isNetworkAdminUrl = (url) => Boolean(url?.includes("/networkadmin/"));
 
 /**
- * What to offer on an event: "mark", "unmark" or nothing. A merged event has
- * no mark of its own.
+ * What to offer on an event: "mark", "unmark" or nothing. A merged event is
+ * not marked on its own, the event it was merged into stands for it, but the
+ * mark it still holds from before the merge may be taken away.
  */
 const eventSolvedAction = (event) => {
-  if (!event || event.merged || event.parent) {
+  if (!event) {
     return null;
   }
   if (event.solved_date) {
     return "unmark";
+  }
+  if (event.merged || event.parent) {
+    return null;
   }
   return isNetworkAdminUrl(event.url) ? "mark" : null;
 };

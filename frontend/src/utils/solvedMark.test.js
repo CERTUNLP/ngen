@@ -4,7 +4,7 @@ import { caseSolvedAction, eventSolvedAction, isNetworkAdminUrl } from "./solved
 /**
  * Who is offered what about the solved mark: a network admin marks and
  * unmarks what is theirs, an analyst only takes a mark away, and a merged
- * event has no mark of its own.
+ * event is not marked on its own.
  */
 
 const NETWORK_ADMIN = "http://localhost/api/networkadmin/";
@@ -33,10 +33,16 @@ describe("eventSolvedAction", () => {
     expect(eventSolvedAction({ url: `${ANALYST}event/7/`, solved_date })).toBe("unmark");
   });
 
-  it("offers nothing on a merged event, marked or not", () => {
+  it("does not offer to mark a merged event", () => {
     expect(eventSolvedAction({ url: `${NETWORK_ADMIN}event/7/`, merged: true })).toBe(null);
-    expect(eventSolvedAction({ url: `${ANALYST}event/7/`, parent: `${ANALYST}event/1/`, solved_date: "2026-12-18T12:00:00Z" })).toBe(null);
+    expect(eventSolvedAction({ url: `${NETWORK_ADMIN}event/7/`, parent: `${NETWORK_ADMIN}event/1/`, solved_date: null })).toBe(null);
     expect(eventSolvedAction(undefined)).toBe(null);
+  });
+
+  it("offers to take away the mark a merged event still holds", () => {
+    const solved_date = "2026-12-18T12:00:00Z";
+    expect(eventSolvedAction({ url: `${NETWORK_ADMIN}event/7/`, merged: true, solved_date })).toBe("unmark");
+    expect(eventSolvedAction({ url: `${ANALYST}event/7/`, parent: `${ANALYST}event/1/`, solved_date })).toBe("unmark");
   });
 });
 

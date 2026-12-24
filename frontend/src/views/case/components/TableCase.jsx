@@ -150,7 +150,8 @@ const TableCase = ({
     const request = solvedMarkInfo.action === "mark" ? markCaseEventsSolved : unmarkCaseEventsSolved;
     request(solvedMarkInfo.caseUrl)
       .then((response) => {
-        setIfModify(response);
+        // Not every table of cases reloads its list
+        if (setIfModify) setIfModify(response);
         setSolvedMarkInfo(null);
       })
       .catch((error) => {
