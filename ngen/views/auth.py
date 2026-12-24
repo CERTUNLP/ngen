@@ -5,6 +5,7 @@ from django.urls import reverse
 from rest_framework import permissions, filters, status, viewsets, mixins
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -194,9 +195,11 @@ class RegisterViewSet(viewsets.ModelViewSet):
 class ObtainApiKeyView(ObtainAuthToken):
     """
     The api token is handed over for the same credentials as the login, so it is
-    worth the same and is limited the same
+    worth the same and is limited the same. The view of the framework this one
+    extends declares no throttle at all, which left the scope below unused
     """
 
+    throttle_classes = [ScopedRateThrottle]
     throttle_scope = "login"
 
 
