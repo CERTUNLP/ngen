@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Button, Form, Row, Spinner, Table } from "react-bootstrap";
 import { Link } from "react-router-dom";
 import CrudButton from "components/Button/CrudButton";
 import ModalConfirm from "components/Modal/ModalConfirm";
-import { deleteEvent } from "api/services/events";
+import { deleteEvent, getEvent } from "api/services/events";
+import { countMergedEvents } from "utils/bulkDeleteEvents";
 import Ordering from "components/Ordering/Ordering";
 import LetterFormat from "components/LetterFormat";
 import DateShowField from "components/Field/DateShowField";
@@ -60,6 +61,9 @@ const TableEvents = ({
   setRefresh
 }) => {
   const [deleteUrl, setDeleteUrl] = useState();
+  // Events merged into the one about to be deleted, which go with it
+  const [deleteMerged, setDeleteMerged] = useState(0);
+  const deleteUrlRef = useRef();
   const [remove, setRemove] = useState();
   //checkbox
   const [isCheckAll, setIsCheckAll] = useState(false);
@@ -84,9 +88,16 @@ const TableEvents = ({
     );
   }
 
-  const modalDelete = (name, url) => {
-    setDeleteUrl(url);
+  const modalDelete = (event) => {
+    setDeleteUrl(event.url);
+    deleteUrlRef.current = event.url;
+    // What the list had is shown at once, and corrected if events were merged into it since
+    setDeleteMerged((event.children || []).length);
     setRemove(true);
+    countMergedEvents(event, getEvent).then((merged) => {
+      // Unless another event was chosen meanwhile
+      if (deleteUrlRef.current === event.url) setDeleteMerged(merged);
+    });
   };
 
   const buttonMarkSolved = (event) => {
@@ -374,7 +385,7 @@ const TableEvents = ({
                       ) : deleteColumForm ? (
                         <CrudButton type="delete" onClick={() => deleteEventFromForm(event.url)} permissions="delete_event" />
                       ) : (
-                        <CrudButton type="delete" onClick={() => modalDelete(event.name, event.url)} permissions="delete_event" />
+                        <CrudButton type="delete" onClick={() => modalDelete(event)} permissions="delete_event" />
                       )}
                       {disableTemplate ? (
                         ""
@@ -403,6 +414,7 @@ const TableEvents = ({
         type="delete"
         component="Evento"
         name={`${t("ngen.event_one")}`}
+        warning={deleteMerged > 0 ? t("ngen.delete.warning.event_merged", { count: deleteMerged }) : null}
         showModal={remove}
         onHide={() => setRemove(false)}
         ifConfirm={() => handleDelete(deleteUrl)}

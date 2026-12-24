@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { eventId, eventInfo, getDeletionScope, loadDeletionInfo, summarizeDeletion } from "./bulkDeleteEvents";
+import { countMergedEvents, eventId, eventInfo, getDeletionScope, loadDeletionInfo, summarizeDeletion } from "./bulkDeleteEvents";
 
 /**
  * Deleting an event takes the events merged into it along. The user is told
@@ -79,6 +79,26 @@ describe("loadDeletionInfo", () => {
     const result = await loadDeletionInfo([url(1), url(2)], apiOf({ 1: {}, 2: {} }, { failing: [2] }));
 
     expect(result).toEqual({ infoById: {}, missing: [], error: true });
+  });
+});
+
+describe("countMergedEvents", () => {
+  it("counts the events merged into an event as the server has them now", async () => {
+    // The list had one merged event; another one was merged since
+    const listed = { url: url(1), children: [url(2)] };
+
+    expect(await countMergedEvents(listed, apiOf({ 1: { children: [2, 3] } }))).toBe(2);
+  });
+
+  it("is zero for an event with nothing merged into it", async () => {
+    expect(await countMergedEvents({ url: url(1), children: [] }, apiOf({ 1: {} }))).toBe(0);
+  });
+
+  it("falls back to what the list had when the event can't be read", async () => {
+    const listed = { url: url(1), children: [url(2), url(3)] };
+
+    expect(await countMergedEvents(listed, apiOf({ 1: {} }, { failing: [1] }))).toBe(2);
+    expect(await countMergedEvents({ url: url(1) }, apiOf({ 1: {} }, { failing: [1] }))).toBe(0);
   });
 });
 

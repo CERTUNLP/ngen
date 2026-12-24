@@ -45,6 +45,18 @@ const loadDeletionInfo = async (selectedUrls, fetchEvent) => {
   return { infoById, missing, error: false };
 };
 
+// How many events are merged into the given one, to warn about them before deleting it alone.
+// It is read again for the same reason as above; if that fails, what the list had is used.
+//   event: the event as the list gave it; fetchEvent: as in loadDeletionInfo
+const countMergedEvents = async (event, fetchEvent) => {
+  try {
+    const response = await fetchEvent(event.url);
+    return (response.data.children || []).length;
+  } catch (error) {
+    return (event.children || []).length;
+  }
+};
+
 // Which requests a bulk delete needs and what each one takes with it.
 //   selectedUrls: URLs chosen by the user
 //   infoById: id -> eventInfo of the selected events (see loadDeletionInfo)
@@ -130,4 +142,4 @@ const summarizeDeletion = (urls, results, cascadeByUrl = {}) => {
   return summary;
 };
 
-export { eventId, eventInfo, loadDeletionInfo, getDeletionScope, summarizeDeletion };
+export { eventId, eventInfo, loadDeletionInfo, countMergedEvents, getDeletionScope, summarizeDeletion };

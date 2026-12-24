@@ -198,6 +198,8 @@
   "ngen.delete.header.events": "Eliminar eventos",
   "ngen.delete.message.events_one": "¿Desea eliminar el evento seleccionado? Esta acción no se puede deshacer.",
   "ngen.delete.message.events_other": "¿Desea eliminar los {{count}} eventos seleccionados? Esta acción no se puede deshacer.",
+  "ngen.delete.warning.event_merged_one": "Este evento tiene {{count}} evento mergeado, que también se eliminará.",
+  "ngen.delete.warning.event_merged_other": "Este evento tiene {{count}} eventos mergeados, que también se eliminarán.",
   "ngen.delete.warning.events_in_case_one": "{{count}} de los {{total}} eventos seleccionados pertenece a un caso. Se quitará del caso y el caso se conservará.",
   "ngen.delete.warning.events_in_case_other": "{{count}} de los {{total}} eventos seleccionados pertenecen a un caso. Se quitarán de sus casos y los casos se conservarán.",
   "ngen.delete.warning.events_merged_one": "También se eliminará {{count}} evento mergeado en los seleccionados (no se muestra en la lista).",

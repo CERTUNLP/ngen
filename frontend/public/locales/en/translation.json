@@ -198,6 +198,8 @@
   "ngen.delete.header.events": "Delete events",
   "ngen.delete.message.events_one": "Do you want to delete the selected event? This action cannot be undone.",
   "ngen.delete.message.events_other": "Do you want to delete the {{count}} selected events? This action cannot be undone.",
+  "ngen.delete.warning.event_merged_one": "This event has {{count}} event merged into it, which will also be deleted.",
+  "ngen.delete.warning.event_merged_other": "This event has {{count}} events merged into it, which will also be deleted.",
   "ngen.delete.warning.events_in_case_one": "{{count}} of the {{total}} selected events belongs to a case. It will be removed from the case, and the case will remain.",
   "ngen.delete.warning.events_in_case_other": "{{count}} of the {{total}} selected events belong to a case. They will be removed from their cases, and the cases will remain.",
   "ngen.delete.warning.events_merged_one": "{{count}} event merged into the selected ones will also be deleted (it is not shown in the list).",
