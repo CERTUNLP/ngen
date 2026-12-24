@@ -61,6 +61,38 @@ class NetworkAdminNetworkSerializer(NetworkSerializer):
         ]
 
 
+class OwnNetworksSerializerMixin:
+    """
+    The networks of an entity or a contact as a network admin may see them:
+    theirs only, linked to the network admin endpoint. The view prefetches
+    only those, but the answer to an update is serialized without what was
+    prefetched, so they are checked here as well. The serializer declares
+    networks as a SerializerMethodField.
+    """
+
+    def own_network_ids(self):
+        # once for the whole list
+        if "own_network_ids" not in self.context:
+            self.context["own_network_ids"] = set(
+                models.Network.objects.of_user(
+                    self.context["request"].user
+                ).values_list("pk", flat=True)
+            )
+        return self.context["own_network_ids"]
+
+    def get_networks(self, obj):
+        own = self.own_network_ids()
+        return [
+            reverse(
+                "networkadminnetwork-detail",
+                args=[network.pk],
+                request=self.context.get("request"),
+            )
+            for network in obj.networks.all()
+            if network.pk in own
+        ]
+
+
 class NetworkEntitySerializer(AuditSerializerMixin):
     networks = serializers.HyperlinkedRelatedField(
         many=True, read_only=True, view_name="network-detail"
@@ -72,10 +104,10 @@ class NetworkEntitySerializer(AuditSerializerMixin):
         read_only_fields = ["slug"]
 
 
-class NetworkAdminNetworkEntitySerializer(NetworkEntitySerializer):
-    networks = serializers.HyperlinkedRelatedField(
-        many=True, read_only=True, view_name="networkadminnetwork-detail"
-    )
+class NetworkAdminNetworkEntitySerializer(
+    OwnNetworksSerializerMixin, NetworkEntitySerializer
+):
+    networks = serializers.SerializerMethodField()
     # The audit log is an endpoint of the analysts
     history = None
 
@@ -133,12 +165,10 @@ class ContactSerializer(AuditSerializerMixin):
         ]
 
 
-class NetworkAdminContactSerializer(ContactSerializer):
-    # Only the networks of the user, prefetched by the view: a contact may
-    # also belong to networks of others
-    networks = serializers.HyperlinkedRelatedField(
-        many=True, read_only=True, view_name="networkadminnetwork-detail"
-    )
+class NetworkAdminContactSerializer(OwnNetworksSerializerMixin, ContactSerializer):
+    # Only the networks of the user: a contact may also belong to networks
+    # of others
+    networks = serializers.SerializerMethodField()
 
     class Meta(ContactSerializer.Meta):
         # Without the users, and without the links to the audit log and to

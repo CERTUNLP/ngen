@@ -86,9 +86,15 @@ class NetworkAdminNetworkViewSet(NetworkViewSet):
     }
 
     def get_queryset(self):
-        queryset = super().get_queryset()
-        user = self.request.user
-        return queryset.filter(contacts__users=user).distinct()
+        """
+        The networks of the user, with a queryset of its own: the one of the
+        analysts counts contacts and children over the same joins, so the
+        count of contacts grows with the children, those of other contacts
+        included, and ordering by it would tell them.
+        """
+        return models.Network.objects.annotate(
+            contact_count=Count("contacts", distinct=True)
+        ).filter(pk__in=models.Network.objects.of_user(self.request.user))
 
 
 class NetworkEntityViewSet(viewsets.ModelViewSet):
