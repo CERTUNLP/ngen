@@ -1,10 +1,11 @@
 import React, { useState } from "react";
-import { deleteEvidence, getEvidence } from "../../api/services/evidences";
+import { deleteEvidence, downloadEvidence } from "../../api/services/evidences";
 import { Button, Card } from "react-bootstrap";
 import ModalConfirm from "../Modal/ModalConfirm";
 import Alert from "../Alert/Alert";
 import DateShowField from "../Field/DateShowField";
 import { useTranslation } from "react-i18next";
+import setAlert from "../../utils/setAlert";
 
 // Función para obtener el ícono de acuerdo al tipo de archivo
 const getFileIcon = (mimeType, fileType) => {
@@ -28,6 +29,8 @@ const ViewFiles = (props) => {
   const [modalDelete, setModalDelete] = useState(false);
   const [name, setName] = useState("");
   const [showAlert, setShowAlert] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const { t } = useTranslation();
 
   const deleteFile = (name) => {
     setModalDelete(true);
@@ -56,38 +59,42 @@ const ViewFiles = (props) => {
     }
   };
 
-  // The api sends the file as a download, so following its link leaves the
-  // page where it is: no tab is opened, and there is nothing for a popup
-  // blocker to stop
-  const download = (href) => {
+  // Hands the browser a file it already has: a download of the page itself,
+  // which opens no tab and navigates nowhere
+  const save = (blob, filename) => {
+    const href = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = href;
-    anchor.rel = "noopener noreferrer";
+    anchor.download = filename;
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(href), 1000);
   };
 
-  // A signed link expires: the file is asked for with a fresh one, so a page
-  // left open for longer still gets it. Without an answer from the api the
-  // link the card already has is tried
+  // The file is fetched with the credentials of the session and then saved:
+  // no tab is opened, so a popup blocker has nothing to stop, and if the api
+  // refuses or fails the page stays where it is and says so
   const openFile = (event) => {
-    const link = event.currentTarget;
-    const evidenceUrl = link.dataset.evidence;
-    if (!evidenceUrl) {
+    event.preventDefault();
+    const file = props.file;
+    if (!file?.url || !file?.file || downloading) {
       return;
     }
-    event.preventDefault();
-    const known = link.href;
-    getEvidence(evidenceUrl)
-      .then((response) => response.data.file || known)
-      .catch(() => known)
-      .then(download);
+    setDownloading(true);
+    downloadEvidence(file.file)
+      .then((response) => {
+        save(response.data, file.original_filename || "evidence");
+      })
+      .catch(() => {
+        setAlert(t("ngen.evidences.download.error"), "error", "evidence");
+      })
+      .finally(() => {
+        setDownloading(false);
+      });
   };
 
   const fileIcon = getFileIcon(props.file?.mime, props.file?.type);
-
-  const { t } = useTranslation();
 
   if (props.file === undefined) {
     return <></>;
@@ -109,10 +116,8 @@ const ViewFiles = (props) => {
           <div className="file-info">
             <a
               href={props.file?.file || "#"}
-              data-evidence={props.file?.url}
               onClick={openFile}
-              target="_blank"
-              rel="noopener noreferrer"
+              aria-busy={downloading}
               className={`file-details ${props.file?.url ? "" : "disabled"}`}
             >
               <i className={`${fileIcon} file-icon`}></i>

@@ -4,17 +4,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ViewFiles from "./ViewFiles";
 
 /**
- * A signed link to an evidence file expires: the card downloads the file with
- * a fresh link, asked for on the click, in the page itself: no tab is opened,
- * so a popup blocker has nothing to stop.
+ * The card downloads an evidence file with the credentials of the session
+ * and saves it from the page itself: no tab is opened, so a popup blocker
+ * has nothing to stop, and a refusal of the api does not replace the page.
  */
 
-const getEvidence = vi.fn();
+const downloadEvidence = vi.fn();
+const setAlert = vi.fn();
 
 vi.mock("../../api/services/evidences", () => ({
   deleteEvidence: vi.fn(),
-  getEvidence: (...args) => getEvidence(...args)
+  downloadEvidence: (...args) => downloadEvidence(...args)
 }));
+vi.mock("../../utils/setAlert", () => ({ default: (...args) => setAlert(...args) }));
 vi.mock("../Alert/Alert", () => ({ default: () => null }));
 vi.mock("../Modal/ModalConfirm", () => ({ default: () => null }));
 vi.mock("../Field/DateShowField", () => ({ default: () => null }));
@@ -22,7 +24,7 @@ vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key) => key }) })
 
 const evidence = {
   url: "http://ngen.test/api/evidence/7/",
-  file: "http://ngen.test/api/media/evidence/own.txt?s=old",
+  file: "http://ngen.test/api/media/evidence/Event/1/abc.txt?sig=old",
   original_filename: "own.txt",
   mime: "text/plain",
   size: 12
@@ -31,15 +33,19 @@ const evidence = {
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("ViewFiles", () => {
-  let followed;
+  let saved;
   let open;
 
   beforeEach(() => {
-    followed = [];
-    getEvidence.mockReset();
-    // the link the card follows to start the download, instead of navigating
+    saved = [];
+    downloadEvidence.mockReset();
+    setAlert.mockReset();
+    // jsdom has no object urls
+    URL.createObjectURL = vi.fn(() => "blob:ngen/1");
+    URL.revokeObjectURL = vi.fn();
+    // the link the card follows to hand the file to the browser
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function () {
-      followed.push(this.href);
+      saved.push({ href: this.href, download: this.download, target: this.target });
     });
     // a browser that blocks popups: nothing the card does may need one
     open = vi.spyOn(window, "open").mockReturnValue(null);
@@ -50,56 +56,80 @@ describe("ViewFiles", () => {
     vi.restoreAllMocks();
   });
 
-  it("downloads the file with a fresh link", async () => {
-    getEvidence.mockResolvedValue({ data: { ...evidence, file: "http://ngen.test/api/media/evidence/own.txt?s=fresh" } });
+  const click = (text) => {
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+    fireEvent(screen.getByText(text), event);
+    return event;
+  };
+
+  it("fetches the file with the session and saves it under its own name", async () => {
+    const blob = new Blob(["content"]);
+    downloadEvidence.mockResolvedValue({ data: blob });
     render(<ViewFiles file={evidence} index={0} disableDelete />);
-    fireEvent.click(screen.getByText(/own.txt/));
+    const event = click(/own.txt/);
     await flush();
-    expect(getEvidence).toHaveBeenCalledWith(evidence.url);
-    expect(followed).toEqual(["http://ngen.test/api/media/evidence/own.txt?s=fresh"]);
+    expect(event.defaultPrevented).toBe(true);
+    expect(downloadEvidence).toHaveBeenCalledWith(evidence.file);
+    expect(URL.createObjectURL).toHaveBeenCalledWith(blob);
+    expect(saved).toEqual([{ href: "blob:ngen/1", download: "own.txt", target: "" }]);
+    expect(setAlert).not.toHaveBeenCalled();
   });
 
-  it("downloads with popups blocked, without opening a tab", async () => {
-    getEvidence.mockResolvedValue({ data: { ...evidence, file: "http://ngen.test/api/media/evidence/own.txt?s=fresh" } });
+  it("downloads with popups blocked: no tab is opened, the page goes nowhere", async () => {
+    downloadEvidence.mockResolvedValue({ data: new Blob(["content"]) });
     render(<ViewFiles file={evidence} index={0} disableDelete />);
-    fireEvent.click(screen.getByText(/own.txt/));
+    click(/own.txt/);
     await flush();
     expect(open).not.toHaveBeenCalled();
-    expect(followed).toHaveLength(1);
-    // and the link it followed does not ask for a tab either
+    expect(saved).toHaveLength(1);
+    // the visible link asks for no tab either, and the one used is gone
+    expect(
+      screen
+        .getByText(/own.txt/)
+        .closest("a")
+        .getAttribute("target")
+    ).toBeNull();
     expect(document.querySelectorAll("body > a")).toHaveLength(0);
   });
 
-  it("does not let the click open the stale link in a tab", () => {
-    getEvidence.mockReturnValue(new Promise(() => {}));
+  it("says so when the api refuses, and saves nothing", async () => {
+    downloadEvidence.mockRejectedValue(new Error("410"));
     render(<ViewFiles file={evidence} index={0} disableDelete />);
-    const event = new MouseEvent("click", { bubbles: true, cancelable: true });
-    screen.getByText(/own.txt/).dispatchEvent(event);
-    expect(event.defaultPrevented).toBe(true);
-    expect(followed).toEqual([]);
-  });
-
-  it("falls back to the link it has when the api does not answer", async () => {
-    getEvidence.mockRejectedValue(new Error("down"));
-    render(<ViewFiles file={evidence} index={0} disableDelete />);
-    fireEvent.click(screen.getByText(/own.txt/));
+    click(/own.txt/);
     await flush();
-    expect(followed).toEqual([evidence.file]);
-  });
-
-  it("falls back to the link it has when the answer carries no file", async () => {
-    getEvidence.mockResolvedValue({ data: { ...evidence, file: null } });
-    render(<ViewFiles file={evidence} index={0} disableDelete />);
-    fireEvent.click(screen.getByText(/own.txt/));
+    expect(saved).toEqual([]);
+    expect(setAlert).toHaveBeenCalledWith("ngen.evidences.download.error", "error", "evidence");
+    // and the card can be used again
+    downloadEvidence.mockResolvedValue({ data: new Blob(["content"]) });
+    click(/own.txt/);
     await flush();
-    expect(followed).toEqual([evidence.file]);
+    expect(saved).toHaveLength(1);
   });
 
-  it("leaves a file that is not saved yet alone", async () => {
+  it("asks once while a download is on its way", async () => {
+    let answer;
+    downloadEvidence.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      })
+    );
+    render(<ViewFiles file={evidence} index={0} disableDelete />);
+    click(/own.txt/);
+    await flush();
+    click(/own.txt/);
+    expect(downloadEvidence).toHaveBeenCalledTimes(1);
+    answer({ data: new Blob(["content"]) });
+    await flush();
+    expect(saved).toHaveLength(1);
+  });
+
+  it("leaves a file that is not saved yet alone, without following its link", async () => {
     render(<ViewFiles file={{ name: "new.txt", type: "text/plain", size: 1 }} index={0} disableDelete />);
-    fireEvent.click(screen.getByText(/new.txt/));
+    const event = click(/new.txt/);
     await flush();
+    expect(event.defaultPrevented).toBe(true);
     expect(open).not.toHaveBeenCalled();
-    expect(getEvidence).not.toHaveBeenCalled();
+    expect(downloadEvidence).not.toHaveBeenCalled();
+    expect(saved).toEqual([]);
   });
 });

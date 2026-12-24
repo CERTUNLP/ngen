@@ -8,6 +8,11 @@ const getEvidences = () => {
 const getEvidence = (url) => {
   return apiInstance.get(url);
 };
+// The file itself, asked for with the credentials of the session like any
+// other call, so it is read by who is logged in and may read it
+const downloadEvidence = (fileUrl) => {
+  return apiInstance.get(fileUrl, { responseType: "blob" });
+};
 const patchEvidence = (url, evidence) => {
   return apiInstance.patch(url, {
     evidence: evidence
@@ -29,4 +34,4 @@ const deleteEvidence = (url) => {
     });
 };
 
-export { getEvidences, getEvidence, patchEvidence, deleteEvidence };
+export { getEvidences, getEvidence, downloadEvidence, patchEvidence, deleteEvidence };
