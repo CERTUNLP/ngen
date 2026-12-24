@@ -60,7 +60,12 @@ def users_within_reach(actor):
     users = User.objects.all()
     if actor.is_superuser:
         return users
-    held = Permission.objects.filter(Q(user=actor) | Q(group__user=actor))
+    # a closed account holds nothing while it is closed, as the backends say
+    held = (
+        Permission.objects.filter(Q(user=actor) | Q(group__user=actor))
+        if actor.is_active
+        else Permission.objects.none()
+    )
     lacked = Permission.objects.exclude(pk__in=held.values("pk"))
     beyond = (
         Q(is_superuser=True)

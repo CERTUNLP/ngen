@@ -16,6 +16,7 @@ from django.core.cache import cache
 from django.test import RequestFactory, SimpleTestCase
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient, APITestCase
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework_simplejwt.token_blacklist.models import (
     BlacklistedToken,
     OutstandingToken,
@@ -851,14 +852,14 @@ class TestReachOfTheShippedGroups(APITestCase):
         self.assertNotContains(response, 'name="groups"')
 
     def test_the_reach_as_a_queryset_is_the_reach_one_by_one(self):
-        self.member("staffer", self.analists).is_staff = True
-        staffer = User.objects.get(username="staffer")
+        staffer = self.member("staffer", self.analists)
         staffer.is_staff = True
         staffer.save()
         closed = self.member("closed", self.administrators)
         closed.is_active = False
         closed.save()
-        for actor in (self.administrator, self.analist, staffer, self.superuser):
+        actors = (self.administrator, self.analist, staffer, closed, self.superuser)
+        for actor in actors:
             within = set(users_within_reach(actor))
             for user in User.objects.all():
                 with self.subTest(actor=actor.username, user=user.username):
@@ -925,15 +926,25 @@ class TestReachOfTheShippedGroups(APITestCase):
         # acting on them, which the administrators may: within reach only
         web.force_login(self.administrator)
         page = f"/api/admin/authtoken/tokenproxy/{self.analist.pk}/change/"
-        response = web.post(page, {"user": self.superuser.pk})
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            Token.objects.get(user=self.superuser).key, key(self.superuser)
-        )
-        self.assertTrue(Token.objects.filter(user=self.analist).exists())
-        page = f"/api/admin/authtoken/tokenproxy/{self.superuser.pk}/delete/"
-        self.assertEqual(web.post(page, {"post": "yes"}).status_code, 302)
+        delete = f"/api/admin/authtoken/tokenproxy/{self.superuser.pk}/delete/"
+        self.assertEqual(web.post(delete, {"post": "yes"}).status_code, 302)
         self.assertTrue(Token.objects.filter(user=self.superuser).exists())
+        history = f"/api/admin/authtoken/tokenproxy/{self.superuser.pk}/history/"
+        self.assertEqual(web.get(history).status_code, 302)
+        # a superuser left without a token is not given one the actor knows:
+        # neither the token of somebody else moved to them nor a new one
+        Token.objects.filter(user=self.superuser).delete()
+        known = key(self.analist)
+        for response in (
+            web.post(page, {"user": self.superuser.pk}),
+            web.post(
+                "/api/admin/authtoken/tokenproxy/add/", {"user": self.superuser.pk}
+            ),
+        ):
+            self.assertEqual(response.status_code, 200)
+            self.assertContains(response, "Select a valid choice")
+        self.assertFalse(Token.objects.filter(user=self.superuser).exists())
+        self.assertEqual(key(self.analist), known)
         page = f"/api/admin/authtoken/tokenproxy/{self.analist.pk}/delete/"
         self.assertEqual(web.post(page, {"post": "yes"}).status_code, 302)
         self.assertFalse(Token.objects.filter(user=self.analist).exists())
@@ -950,6 +961,22 @@ class TestReachOfTheShippedGroups(APITestCase):
         self.assertFalse(BlacklistedToken.objects.filter(token=beyond).exists())
         self.assertEqual(web.post(add, {"token": within.pk}).status_code, 302)
         self.assertTrue(BlacklistedToken.objects.filter(token=within).exists())
+        # nor is the token of a superuser taken off the blacklist
+        entry = BlacklistedToken.objects.create(token=beyond)
+        page = f"/api/admin/token_blacklist/blacklistedtoken/{entry.pk}/"
+        listed = web.get("/api/admin/token_blacklist/blacklistedtoken/")
+        self.assertContains(listed, within.jti)
+        self.assertNotContains(listed, beyond.jti)
+        self.assertEqual(web.get(f"{page}change/").status_code, 302)
+        self.assertEqual(web.post(f"{page}delete/", {"post": "yes"}).status_code, 302)
+        self.assertTrue(BlacklistedToken.objects.filter(pk=entry.pk).exists())
+        # an analist holds the permissions that view the tokens, no more
+        web.force_login(self.analist)
+        page = f"/api/admin/authtoken/tokenproxy/{self.colleague.pk}/"
+        self.assertEqual(web.post(f"{page}delete/", {"post": "yes"}).status_code, 403)
+        response = web.post(f"{page}change/", {"user": self.analist.pk})
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(Token.objects.filter(user=self.colleague).exists())
 
     def test_the_groups_stay_closed_under_the_new_rule(self):
         # What made an administrator reachable by an analist before, taking
@@ -1056,6 +1083,14 @@ class TestOwnApiToken(APITestCase):
                 client = APIClient()
                 client.credentials(HTTP_AUTHORIZATION=f"Token {key}")
                 self.assertEqual(client.get("/api/groups/").status_code, 200)
+
+    def test_asking_for_the_token_is_limited_as_the_login_is(self):
+        user = self.users["Analist"]
+        with patch.dict(ScopedRateThrottle.THROTTLE_RATES, {"login": "2/min"}):
+            for _ in range(2):
+                response = self.token_of(user, password="Not-mine1!")
+                self.assertEqual(response.status_code, 400, response.data)
+            self.assertEqual(self.token_of(user).status_code, 429)
 
     def test_a_closed_account_gets_no_token_and_its_token_opens_nothing(self):
         user = self.users["Analist"]
