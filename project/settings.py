@@ -739,8 +739,12 @@ OIDC_USERNAME_ALGO = os.environ.get("OIDC_USERNAME_ALGO", "generate")
 # OIDC flow, stored in a cookie and in the cache). It must stay short and must
 # not exceed the Keycloak realm "login timeout", or a user can finish at
 # Keycloak after ngen already forgot the state and the callback fails. Default
-# 600s; raise it only to line it up with that realm timeout.
-SSO_STATE_TIMEOUT = int(os.environ.get("SSO_STATE_TIMEOUT", 600))
+# 600s; raise it only to line it up with that realm timeout. An empty, zero or
+# negative value would leave every SSO login expired from the start, so those
+# fall back to the default.
+SSO_STATE_TIMEOUT = int(os.environ.get("SSO_STATE_TIMEOUT") or 600)
+if SSO_STATE_TIMEOUT <= 0:
+    SSO_STATE_TIMEOUT = 600
 
 # Always load mozilla_django_oidc so OIDC can be enabled / disabled at
 # runtime without a server restart.  The views and backend check

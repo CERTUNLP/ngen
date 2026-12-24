@@ -67,7 +67,16 @@ def _state_timeout():
     from settings so a deployment can line it up with the Keycloak realm
     "login timeout"; it stays short on purpose and must not outlast it.
     """
-    return getattr(settings, "SSO_STATE_TIMEOUT", SSO_STATE_TIMEOUT)
+    timeout = getattr(settings, "SSO_STATE_TIMEOUT", SSO_STATE_TIMEOUT)
+    if not isinstance(timeout, int) or timeout <= 0:
+        # Zero or less would write a state that is already expired (and a
+        # cookie the browser drops at once), so no SSO login could ever finish
+        logger.warning(
+            "SSO_STATE_TIMEOUT must be a positive number of seconds, using %s",
+            SSO_STATE_TIMEOUT,
+        )
+        return SSO_STATE_TIMEOUT
+    return timeout
 
 
 def _sso_error_redirect(reason):
@@ -125,6 +134,7 @@ class SsoLoginView(APIView):
         state = prefix + secrets.token_urlsafe(32)
         nonce = secrets.token_urlsafe(32)
         code_verifier = secrets.token_urlsafe(64)
+        state_timeout = _state_timeout()
         next_url = request.GET.get("next", settings.OIDC_REDIRECT_URL)
 
         if not _is_safe_redirect(next_url):
@@ -133,7 +143,7 @@ class SsoLoginView(APIView):
         cache.set(
             f"sso_state_{state}",
             {"next": next_url, "nonce": nonce, "code_verifier": code_verifier},
-            timeout=_state_timeout(),
+            timeout=state_timeout,
         )
 
         redirect_uri = request.build_absolute_uri(reverse("sso-callback"))
@@ -157,7 +167,7 @@ class SsoLoginView(APIView):
         response.set_cookie(
             SSO_STATE_COOKIE,
             state,
-            max_age=_state_timeout(),
+            max_age=state_timeout,
             httponly=True,
             secure=not settings.DEBUG,
             samesite="Lax",

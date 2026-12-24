@@ -469,6 +469,22 @@ class TestSsoFlow(APITestCase):
 
         self.assertEqual(int(response.cookies["sso_state"]["max-age"]), 120)
 
+    def test_a_window_of_zero_or_less_falls_back_to_the_default(self):
+        """
+        A state that is born expired -and a cookie the browser drops at once-
+        would leave no SSO login able to finish
+        """
+        for timeout in (0, -30):
+            with self.subTest(timeout=timeout), override_settings(
+                SSO_STATE_TIMEOUT=timeout
+            ):
+                response, params = self.start()
+
+                self.assertEqual(
+                    int(response.cookies["sso_state"]["max-age"]), 600
+                )
+                self.assertIsNotNone(cache.get(f"sso_state_{params['state']}"))
+
     def test_a_restart_marks_the_new_state_so_it_only_bounces_once(self):
         """
         A login the callback bounced back here (retry=1) mints a state the
