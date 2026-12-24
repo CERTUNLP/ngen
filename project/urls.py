@@ -166,6 +166,12 @@ if settings.ELASTIC_ENABLED:
 urlpatterns = [
     path("api/health/", views.tools.HealthView.as_view(), name="health"),
     path("api/admin/", admin.site.urls),
+    # Before the router: "networks" would otherwise be taken for a contact pk
+    path(
+        "api/contact/networks/",
+        views.ContactNetworksView.as_view(),
+        name="contact-networks",
+    ),
     path("api/", include(router.urls)),
     # path(
     #     "api/contactcheck/<uuid:uuid>/validate/",

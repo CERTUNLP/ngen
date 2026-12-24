@@ -256,6 +256,10 @@ class Contact(AuditModelMixin, PriorityModelMixin, ValidationModelMixin):
             ("add_contact_network_admin", "Can add contact as network admin"),
             ("change_contact_network_admin", "Can change contact as network admin"),
             ("delete_contact_network_admin", "Can delete contact as network admin"),
+            (
+                "view_contact_networks",
+                "Can look up a contact and its active networks by email",
+            ),
         ]
 
 
