@@ -13,7 +13,7 @@ import setAlert from "../../utils/setAlert";
 import { getDeletionScope, loadDeletionInfo } from "../../utils/bulkDeleteEvents";
 import { patchCase } from "../../api/services/cases";
 //filters
-import { getEvents, getEvent, getEventChildren, mergeEvent, deleteEvents } from "../../api/services/events";
+import { getEvents, getEvent, mergeEvent, deleteEvents } from "../../api/services/events";
 import { getMinifiedFeed } from "../../api/services/feeds";
 import { getMinifiedTaxonomy } from "../../api/services/taxonomies";
 import { getMinifiedTlp } from "../../api/services/tlp";
@@ -53,8 +53,8 @@ const ListEvent = ({ routeParams }) => {
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [loadingDeleteScope, setLoadingDeleteScope] = useState(false);
-  // id -> { case, parent, children } of the selected events and their descendants, as read from the
-  // server right before the delete confirmation was opened
+  // id -> { case, parent, children } of the selected events, as read from the server right before
+  // the delete confirmation was opened
   const deletionInfoById = useRef({});
   // Latest selection, read by async callbacks to detect changes made while they were running
   const selectedEventRef = useRef(selectedEvent);
@@ -281,9 +281,8 @@ const ListEvent = ({ routeParams }) => {
     });
   };
 
-  // Events can be merged after their page was loaded (e.g. auto-merge of new events), and an event
-  // only lists its direct children, so the selected events and all their descendants are read again
-  // before computing what the deletion will affect. The confirmation only opens once that is done
+  // Events can be merged after their page was loaded (e.g. auto-merge of new events), so the
+  // selected events are read again before computing what the deletion will affect. The confirmation only opens once that is done
   // and the selection didn't change meanwhile; otherwise the warnings and the deletion would rely
   // on stale relations.
   const openDeleteConfirm = () => {
@@ -292,7 +291,7 @@ const ListEvent = ({ routeParams }) => {
     const refreshScope = () => {
       // A copy: merge() shifts the selection array in place, which an alias would not notice
       const snapshot = [...selectedEventRef.current];
-      return loadDeletionInfo(snapshot, getEvent, getEventChildren).then(({ infoById, missing, error }) => {
+      return loadDeletionInfo(snapshot, getEvent).then(({ infoById, missing, error }) => {
         const current = selectedEventRef.current;
         if (current.length === 0) return;
         // Selection changed while refreshing: refresh again for the new selection
@@ -310,8 +309,7 @@ const ListEvent = ({ routeParams }) => {
         if (missing.length > 0) {
           setSelectedEvent((prev) => prev.filter((url) => !missing.includes(url)));
           if (missing.length === snapshot.length) {
-            // Nothing left to delete: say so instead of doing nothing. A 404 means deleted, or for a
-            // network admin out of their reach, hence the neutral wording
+            // Nothing left to delete: say so instead of doing nothing
             setAlert(t("ngen.delete.events.unavailable"), "success", "event");
             reloadPage();
             return;

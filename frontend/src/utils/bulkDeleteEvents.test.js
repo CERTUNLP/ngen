@@ -2,46 +2,34 @@ import { describe, expect, it, vi } from "vitest";
 import { eventId, eventInfo, getDeletionScope, loadDeletionInfo, summarizeDeletion } from "./bulkDeleteEvents";
 
 /**
- * A bulk delete tells the user how many events will go before asking for
- * confirmation, and how many went afterwards. Both numbers depend on the merge
- * tree of the selected events, which the backend deletes whole.
+ * Deleting an event takes the events merged into it along. The user is told
+ * how many before confirming, and how many went afterwards. Merging makes a
+ * tree of a single level: a parent and the events merged into it.
  */
 
 const url = (id) => `http://localhost/api/event/${id}/`;
 const adminUrl = (id) => `http://localhost/api/networkadmin/event/${id}/`;
 
 // Fake API over a set of events: { id: { parent, children, case } }, ids as numbers.
-//   failing: ids whose detail answers 500; failingLists: ids whose listing of children answers 500
-//   hidden: ids that the listing of children leaves out (out of the reach of the user)
+//   failing: ids whose detail answers 500
 //   urlOf: how this API writes the URL of an event
-const apiOf = (events, { failing = [], failingLists = [], hidden = [], urlOf = url } = {}) => {
-  const serialize = (id) => ({
-    url: urlOf(id),
-    case: events[id].case || null,
-    parent: events[id].parent ? url(events[id].parent) : null,
-    children: (events[id].children || []).map(urlOf)
-  });
-  const fetchEvent = vi.fn((requested) => {
+const apiOf = (events, { failing = [], urlOf = url } = {}) =>
+  vi.fn((requested) => {
     const id = Number(eventId(requested));
     if (failing.includes(id)) return Promise.reject({ response: { status: 500 } });
     if (!events[id]) return Promise.reject({ response: { status: 404 } });
-    return Promise.resolve({ data: serialize(id) });
+    return Promise.resolve({
+      data: {
+        url: urlOf(id),
+        case: events[id].case || null,
+        parent: events[id].parent ? url(events[id].parent) : null,
+        children: (events[id].children || []).map(urlOf)
+      }
+    });
   });
-  const fetchChildren = vi.fn((requested) => {
-    const id = Number(eventId(requested));
-    if (failingLists.includes(id)) return Promise.reject({ response: { status: 500 } });
-    return Promise.resolve((events[id]?.children || []).filter((child) => events[child] && !hidden.includes(child)).map(serialize));
-  });
-  return { fetchEvent, fetchChildren };
-};
-
-const load = (selected, events, options) => {
-  const api = apiOf(events, options);
-  return loadDeletionInfo(selected, api.fetchEvent, api.fetchChildren).then((result) => ({ ...result, ...api }));
-};
 
 const scopeOf = async (selected, events, options) => {
-  const { infoById } = await load(selected, events, options);
+  const { infoById } = await loadDeletionInfo(selected, apiOf(events, options));
   return getDeletionScope(selected, infoById);
 };
 
@@ -64,64 +52,33 @@ describe("eventInfo", () => {
 });
 
 describe("loadDeletionInfo", () => {
-  it("reads the descendants of the selected events at every depth", async () => {
-    const events = { 1: { children: [2] }, 2: { parent: 1, children: [3] }, 3: { parent: 2 } };
+  it("reads each selected event once, with the events merged into it", async () => {
+    const events = { 1: { children: [2, 3] }, 2: { parent: 1 }, 3: { parent: 1 }, 5: {} };
+    const fetchEvent = apiOf(events);
 
-    const { infoById, missing, error } = await load([url(1)], events);
+    const { infoById, missing, error } = await loadDeletionInfo([url(1), url(5)], fetchEvent);
 
     expect(error).toBe(false);
     expect(missing).toEqual([]);
-    expect(Object.keys(infoById).sort()).toEqual(["1", "2", "3"]);
-  });
-
-  it("lists the children of a parent instead of reading them one by one", async () => {
-    const events = { 1: { children: [2, 3, 4] }, 2: { parent: 1 }, 3: { parent: 1 }, 4: { parent: 1 }, 5: {} };
-
-    const { fetchEvent, fetchChildren } = await load([url(1), url(5)], events);
-
-    // One request per selected event, and one listing for the only event that has children
+    expect(infoById).toEqual({
+      1: { case: null, parent: null, children: ["2", "3"] },
+      5: { case: null, parent: null, children: [] }
+    });
+    // The merged events are not read: their parent already names them
     expect(fetchEvent.mock.calls).toEqual([[url(1)], [url(5)]]);
-    expect(fetchChildren.mock.calls).toEqual([[url(1)]]);
-  });
-
-  it("lists the children of an event once, even if it is selected and also a descendant", async () => {
-    const events = { 1: { children: [2] }, 2: { parent: 1, children: [3] }, 3: { parent: 2 } };
-
-    const { fetchChildren } = await load([url(2), url(1)], events);
-
-    expect(fetchChildren.mock.calls.map(([requested]) => requested).sort()).toEqual([url(1), url(2)]);
   });
 
   it("reports the selected events that no longer exist", async () => {
-    const { missing, error } = await load([url(1), url(9)], { 1: {} });
+    const { missing, error } = await loadDeletionInfo([url(1), url(9)], apiOf({ 1: {} }));
 
     expect(error).toBe(false);
     expect(missing).toEqual([url(9)]);
   });
 
-  it("keeps a child that the listing leaves out as named by its parent", async () => {
-    const events = { 1: { children: [2, 3] }, 2: { parent: 1 }, 3: { parent: 1, children: [4] }, 4: { parent: 3 } };
-
-    const { infoById, missing, error } = await load([url(1)], events, { hidden: [3] });
-
-    expect(error).toBe(false);
-    expect(missing).toEqual([]);
-    expect(infoById["1"].children).toEqual(["2", "3"]);
-    expect(Object.keys(infoById).sort()).toEqual(["1", "2"]);
-  });
-
   it("gives nothing to work with when a selected event can't be verified", async () => {
-    const result = await load([url(1), url(2)], { 1: {}, 2: {} }, { failing: [2] });
+    const result = await loadDeletionInfo([url(1), url(2)], apiOf({ 1: {}, 2: {} }, { failing: [2] }));
 
-    expect(result).toMatchObject({ infoById: {}, missing: [], error: true });
-  });
-
-  it("gives nothing to work with when the children of an event can't be listed", async () => {
-    const events = { 1: { children: [2] }, 2: { parent: 1 } };
-
-    const result = await load([url(1)], events, { failingLists: [1] });
-
-    expect(result).toMatchObject({ infoById: {}, missing: [], error: true });
+    expect(result).toEqual({ infoById: {}, missing: [], error: true });
   });
 });
 
@@ -144,23 +101,21 @@ describe("getDeletionScope", () => {
     expect(scope.cascadeByUrl[url(1)]).toEqual({ selectedUrls: [], merged: 2 });
   });
 
-  it("counts the descendants below the direct children too", async () => {
-    // 1 <- 2 <- 3: the API lets an event be created under one that is already merged
-    const events = { 1: { children: [2] }, 2: { parent: 1, children: [3] }, 3: { parent: 2 } };
-
-    const scope = await scopeOf([url(1)], events);
-
-    expect(scope.cascaded).toBe(2);
-  });
-
-  it("does not request a selected event that goes with a selected ancestor", async () => {
-    const events = { 1: { children: [2] }, 2: { parent: 1, children: [3] }, 3: { parent: 2 } };
+  it("does not request a selected event that goes with its selected parent", async () => {
+    const events = { 1: { children: [2, 3] }, 2: { parent: 1 }, 3: { parent: 1 } };
 
     const scope = await scopeOf([url(3), url(1)], events);
 
     expect(scope.toDelete).toEqual([url(1)]);
     expect(scope.cascadeByUrl[url(1)]).toEqual({ selectedUrls: [url(3)], merged: 1 });
     expect(scope.cascaded).toBe(1);
+  });
+
+  it("requests a merged event selected without its parent on its own", async () => {
+    const scope = await scopeOf([url(2)], { 1: { children: [2] }, 2: { parent: 1 } });
+
+    expect(scope.toDelete).toEqual([url(2)]);
+    expect(scope.cascaded).toBe(0);
   });
 
   it("matches a parent and its children across the regular and the network admin API", async () => {
@@ -181,12 +136,6 @@ describe("getDeletionScope", () => {
 
     expect(scope.toDelete).toEqual([url(1)]);
     expect(scope.cascadeByUrl[url(1)].selectedUrls).toEqual([url(2)]);
-  });
-
-  it("counts a descendant that could not be read as one event", async () => {
-    const scope = await scopeOf([url(1)], { 1: { children: [2] }, 2: { parent: 1 } }, { hidden: [2] });
-
-    expect(scope.cascaded).toBe(1);
   });
 
   it("counts the selected events that belong to a case", async () => {

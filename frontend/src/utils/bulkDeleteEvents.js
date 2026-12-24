@@ -1,8 +1,8 @@
-// What a bulk delete of events affects, worked out apart from the view so it can be tested.
+// What deleting events affects, worked out apart from the views so it can be tested.
 //
-// Deleting an event also deletes every event merged into it, at any depth: the backend removes
-// all its descendants. An event only lists its direct children, so the whole tree has to be read
-// before telling the user how many events will go.
+// Merging groups the occurrences of the same event: the oldest one is the parent of the similar
+// events that follow, in a tree of a single level. Deleting a parent deletes the events merged
+// into it, so the user is told how many go with it before confirming.
 
 // Events are compared by id: the same event has one URL in the regular API and another one in the
 // network admin API, and `parent` is always serialized with the regular one.
@@ -19,51 +19,27 @@ const eventInfo = (event) => ({
   children: (event.children || []).map(eventId)
 });
 
-// Reads the selected events and all their descendants again, so the scope is not computed from
-// relations that changed after their page was loaded (e.g. new events merged automatically).
+// Reads the selected events again, so the scope is not computed from relations that changed after
+// their page was loaded (e.g. new events merged automatically). Each event names the events merged
+// into it, which is all there is below it.
 //   fetchEvent: url -> promise of the axios response of that event
-//   fetchChildren: url -> promise of the events merged directly into that one, as the API lists them
-// The selected events are read one by one. Below them the tree is read by listing the children of
-// each event that has any, so a parent with hundreds of merged events costs a few requests and
-// not one per child.
 // Returns { infoById, missing, error }:
 //   missing: selected URLs that no longer exist (404)
 //   error: true when some event could not be verified for any other reason; nothing else is valid then
-// A child that its parent names but the listing does not return (out of the reach of this user in
-// the network admin API) is kept as a leaf: it is counted, but its own children can't be read.
-const loadDeletionInfo = async (selectedUrls, fetchEvent, fetchChildren) => {
-  const failed = { infoById: {}, missing: [], error: true };
+const loadDeletionInfo = async (selectedUrls, fetchEvent) => {
   const infoById = {};
   const missing = [];
-  const listed = new Set();
-  let parents = [];
-  const remember = (url, event) => {
-    const id = eventId(url);
-    infoById[id] = eventInfo(event);
-    if (infoById[id].children.length > 0 && !listed.has(id)) {
-      listed.add(id);
-      parents.push(url);
-    }
-  };
 
   const results = await Promise.allSettled(selectedUrls.map((url) => fetchEvent(url)));
   for (let i = 0; i < results.length; i++) {
     const result = results[i];
     if (result.status === "fulfilled") {
-      remember(selectedUrls[i], result.value.data);
+      infoById[eventId(selectedUrls[i])] = eventInfo(result.value.data);
     } else if (result.reason?.response?.status === 404) {
       missing.push(selectedUrls[i]);
     } else {
-      return failed;
+      return { infoById: {}, missing: [], error: true };
     }
-  }
-
-  while (parents.length > 0) {
-    const level = parents;
-    parents = [];
-    const childrenByParent = await Promise.allSettled(level.map((url) => fetchChildren(url)));
-    if (childrenByParent.some((result) => result.status === "rejected")) return failed;
-    childrenByParent.forEach((result) => result.value.forEach((child) => remember(child.url, child)));
   }
 
   return { infoById, missing, error: false };
@@ -71,7 +47,7 @@ const loadDeletionInfo = async (selectedUrls, fetchEvent, fetchChildren) => {
 
 // Which requests a bulk delete needs and what each one takes with it.
 //   selectedUrls: URLs chosen by the user
-//   infoById: id -> eventInfo of the selected events and their descendants (see loadDeletionInfo)
+//   infoById: id -> eventInfo of the selected events (see loadDeletionInfo)
 // Returns:
 //   toDelete: selected URLs to request; the ones under another selected event are left out,
 //     because deleting that ancestor already deletes them

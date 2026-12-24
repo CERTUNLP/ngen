@@ -79,23 +79,6 @@ const getEvent = (url) => {
   return apiInstance.get(url);
 };
 
-// Events merged directly into the given one, from the listing of the API that event was read from
-// (the regular one or the one of the network admins), going through all its pages
-const getEventChildren = async (parentUrl) => {
-  const match = String(parentUrl).match(/^(.*\/)(\d+)\/?$/);
-  if (!match) throw new Error(`Not the URL of an event: ${parentUrl}`);
-  const [, listUrl, id] = match;
-  const children = [];
-  let page = 1;
-  let response;
-  do {
-    response = await apiInstance.get(`${listUrl}?parent=${id}&page_size=100&page=${page}`);
-    children.push(...response.data.results);
-    page += 1;
-  } while (response.data.next);
-  return children;
-};
-
 const deleteEvent = (url) => {
   let messageSuccess = i18next.t("ngen.delete.event.success");
   let messageError = i18next.t("ngen.delete.event.error");
@@ -213,4 +196,4 @@ const simulateEvent = (formData) => {
     });
 };
 
-export { getEvents, postEvent, putEvent, deleteEvent, deleteEvents, mergeEvent, getEvent, getEventChildren, getAllEvents, getListEvents, patchEvent, markSolved, getQueryEvent, simulateEvent };
+export { getEvents, postEvent, putEvent, deleteEvent, deleteEvents, mergeEvent, getEvent, getAllEvents, getListEvents, patchEvent, markSolved, getQueryEvent, simulateEvent };
