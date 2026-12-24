@@ -508,24 +508,25 @@ const ListEvent = ({ routeParams }) => {
                   </Badge>
                 </Button>
               </PermissionCheck>
-              {/* On the network admin route both permissions are required: the one its API asks for, and
-                  delete_event, which is what the delete button of each row asks for on every route */}
-              <PermissionCheck permissions={routeParams.asNetworkAdmin ? ["delete_event", "delete_event_network_admin"] : "delete_event"}>
-                <Button
-                  disabled={selectedEvent.length === 0 || loadingDeleteScope}
-                  size="lm"
-                  className="text-capitalize"
-                  variant={selectedEvent.length > 0 ? "outline-danger" : "outline-secondary"}
-                  title={t("ngen.delete.header.events")}
-                  onClick={openDeleteConfirm}
-                >
-                  <i className="fa fa-trash" />
-                  {t("ngen.delete.events")}&nbsp;
-                  <Badge className="badge mr-1" bg={selectedEvent.length > 0 ? "danger" : "secondary"}>
-                    {selectedEvent.length}
-                  </Badge>
-                </Button>
-              </PermissionCheck>
+              {/* A network admin can't delete events, so their view has no delete button */}
+              {!routeParams.asNetworkAdmin && (
+                <PermissionCheck permissions="delete_event">
+                  <Button
+                    disabled={selectedEvent.length === 0 || loadingDeleteScope}
+                    size="lm"
+                    className="text-capitalize"
+                    variant={selectedEvent.length > 0 ? "outline-danger" : "outline-secondary"}
+                    title={t("ngen.delete.header.events")}
+                    onClick={openDeleteConfirm}
+                  >
+                    <i className="fa fa-trash" />
+                    {t("ngen.delete.events")}&nbsp;
+                    <Badge className="badge mr-1" bg={selectedEvent.length > 0 ? "danger" : "secondary"}>
+                      {selectedEvent.length}
+                    </Badge>
+                  </Button>
+                </PermissionCheck>
+              )}
             </ListViewHeader>
           <Collapse in={open}>
             <div id="example-collapse-text">
@@ -661,6 +662,7 @@ const ListEvent = ({ routeParams }) => {
             disbleDateModified={false}
             disableDate={false}
             disableMarkSolved={true}
+            disableColumnDelete={routeParams.asNetworkAdmin}
             basePath={routeParams.basePath}
             setRefresh={setRefresh}
           />
