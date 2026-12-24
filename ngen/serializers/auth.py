@@ -1,6 +1,7 @@
 from django.contrib.auth.models import Group, Permission
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ObjectDoesNotExist
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -29,6 +30,21 @@ def permission_names(permissions):
         f"{app_label}.{codename}"
         for app_label, codename in Permission.objects.filter(
             pk__in=[permission.pk for permission in permissions]
+        ).values_list("content_type__app_label", "codename")
+    }
+
+
+def effective_permissions(user):
+    """
+    The names of the permissions the user holds, on their own and through
+    their groups. Read from the database and not from the backends, which
+    answer with none for an account that is not active: such an account
+    holds what it will have again the day it is opened.
+    """
+    return {
+        f"{app_label}.{codename}"
+        for app_label, codename in Permission.objects.filter(
+            Q(user=user) | Q(group__user=user)
         ).values_list("content_type__app_label", "codename")
     }
 
@@ -179,10 +195,13 @@ class UserSerializer(serializers.HyperlinkedModelSerializer):
         """
         Nobody hands out what they do not hold. A superuser may do anything;
         anyone else who administers users cannot touch a superuser account nor
-        make one, only a staff member makes another one, and groups and
-        permissions can only be added by someone who holds them. Nor is a
-        user who holds something the actor does not edited at all: taking it
-        away and then setting their password would hand the account over.
+        make one, only a staff member makes another one, and a permission
+        can only be added by someone who holds it, a group by someone who
+        holds every permission it gives. Nor is a user who holds something
+        the actor does not edited at all: taking it away and then setting
+        their password would hand the account over. What counts is what is
+        held, not through which group: an administrator manages an analyst
+        without belonging to the group of the analysts.
         """
         attrs = super().validate(attrs)
         request = self.context.get("request")
@@ -210,10 +229,10 @@ class UserSerializer(serializers.HyperlinkedModelSerializer):
 
         if "groups" in attrs:
             current = set(self.instance.groups.all()) if self.instance else set()
-            held = set(actor.groups.all()) if actor is not None else set()
             added = set(attrs["groups"]) - current
-            if not added <= held:
-                errors["groups"] = "You can only add groups you belong to."
+            given = Permission.objects.filter(group__in=added)
+            if added and not holds_all(actor, given):
+                errors["groups"] = "You can only add groups whose permissions you hold."
 
         if "user_permissions" in attrs:
             current = (
@@ -230,18 +249,19 @@ class UserSerializer(serializers.HyperlinkedModelSerializer):
     @staticmethod
     def within_reach(user, actor):
         """
-        Whether the actor holds everything the user holds: the staff flag,
-        the groups and the permissions of their own.
+        Whether the actor holds everything the user holds: the superuser
+        and staff flags, and every permission the user has, on their own or
+        through a group.
         """
         if actor is None:
             return False
+        if actor.is_superuser:
+            return True
+        if user.is_superuser:
+            return False
         if user.is_staff and not actor.is_staff:
             return False
-        if not set(user.groups.all()) <= set(actor.groups.all()):
-            return False
-        return permission_names(user.user_permissions.all()) <= set(
-            actor.get_all_permissions()
-        )
+        return effective_permissions(user) <= set(actor.get_all_permissions())
 
     def create(self, validated_data):
         groups_data = validated_data.pop("groups", None)
