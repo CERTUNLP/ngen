@@ -125,7 +125,14 @@ class TestContactNetworks(APITestCaseWithLogin):
         self.assertEqual(response.data["id"], self.contact.pk)
 
     def test_match_is_whole_not_partial(self):
-        for partial in ["soporte", "cert.unlp.edu.ar", "soporte@cert.unlp.edu.a"]:
+        for partial in [
+            "oporte@cert.unlp.edu.ar",
+            "soporte@unlp.edu.ar",
+            "soporte@cert.unlp.edu",
+            # what the database would take for a wildcard is just a character
+            "%@cert.unlp.edu.ar",
+            "s_porte@cert.unlp.edu.ar",
+        ]:
             response = self.lookup(partial)
             self.assertEqual(response.status_code, 404, partial)
 
@@ -154,10 +161,63 @@ class TestContactNetworks(APITestCaseWithLogin):
         self.assertEqual(response.data["id"], self.contact.pk)
 
     def test_missing_or_empty_email_is_400(self):
-        response = self.client.get(self.url)
+        for response in [
+            self.client.get(self.url),
+            self.lookup(""),
+            self.lookup("   "),
+        ]:
+            self.assertEqual(response.status_code, 400)
+            self.assertIn("email", response.data)
+
+    def test_malformed_email_is_400(self):
+        for malformed in [
+            "soporte",
+            "cert.unlp.edu.ar",
+            "soporte@",
+            "soporte@cert unlp.edu.ar",
+            "soporte@cert.unlp.edu.ar\x00",
+            "\x00",
+        ]:
+            response = self.lookup(malformed)
+            self.assertEqual(response.status_code, 400, repr(malformed))
+            self.assertIn("email", response.data)
+
+    def test_email_longer_than_a_username_is_400(self):
+        domain = "@example.com"
+        response = self.lookup("a" * (256 - len(domain)) + domain)
         self.assertEqual(response.status_code, 400)
-        response = self.lookup("   ")
+        self.assertEqual(response.data["email"][0].code, "max_length")
+        # as long as a username can be: looked up, and nobody has it
+        response = self.lookup("a" * (255 - len(domain)) + domain)
+        self.assertEqual(response.status_code, 404)
+
+    def test_last_email_counts_when_it_comes_twice(self):
+        response = self.client.get(f"{self.url}?email=nobody@example.com&email={EMAIL}")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["id"], self.contact.pk)
+        response = self.client.get(f"{self.url}?email={EMAIL}&email=soporte")
         self.assertEqual(response.status_code, 400)
+
+    def test_contact_without_priority(self):
+        # the api always gives a contact a priority; one loaded otherwise may
+        # have none
+        models.Contact.objects.filter(pk=self.contact.pk).update(priority=None)
+        response = self.lookup(EMAIL)
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.data["priority"])
+        self.assertEqual(len(response.data["networks"]), 3)
+
+    def test_contact_with_only_inactive_networks(self):
+        # a known contact that is responsible for nothing right now is still
+        # answered, with no networks: 404 is for the email nobody has
+        idle = models.Contact.objects.create(
+            name="Idle", username="idle@example.com", type="email", role="noc"
+        )
+        self.inactive.contacts.add(idle)
+        response = self.lookup("idle@example.com")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["id"], idle.pk)
+        self.assertEqual(response.data["networks"], [])
 
     def test_only_get_is_allowed(self):
         response = self.client.post(self.url, {"email": EMAIL})
