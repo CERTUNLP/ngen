@@ -41,6 +41,12 @@ class ArtifactSerializerMixin(serializers.HyperlinkedModelSerializer):
         Update automatic artifacts relations deleting all and adding the new ones.
         Update manual artifacts relations deleting the ones that are not in the new list and adding the new ones.
         """
+        if "artifacts" not in self.fields:
+            # A serializer that leaves the artifacts out (the network admin
+            # ones) does not manage them: with no list to compare with, every
+            # manual relation would be taken as removed
+            return super().update(instance, validated_data)
+
         ct = ContentType.objects.get_for_model(instance)
         artifacts = validated_data.pop("artifacts", [])
 

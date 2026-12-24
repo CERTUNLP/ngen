@@ -1,7 +1,10 @@
 from rest_framework.response import Response
 
 from ngen.permissions import CustomApiViewPermission
-from ngen.serializers.dashboard import CaseDashboardSerializer
+from ngen.serializers.dashboard import (
+    CaseDashboardSerializer,
+    NetworkAdminCaseDashboardSerializer,
+)
 from ngen.views.dashboards.dashboard import DashboardView
 from ngen.views.dashboards.dashboard_presenter import NetworkAdminDashboardPresenter
 
@@ -20,7 +23,12 @@ class DashboardCasesView(DashboardView):
         if response.status_code != 200:
             return response
 
-        serialized_data = CaseDashboardSerializer(
+        serializer_class = (
+            NetworkAdminCaseDashboardSerializer
+            if self.dashboard_presenter.scoped
+            else CaseDashboardSerializer
+        )
+        serialized_data = serializer_class(
             {
                 "date_from": self.dashboard_presenter.get_date_from(),
                 "date_to": self.dashboard_presenter.get_date_to(),

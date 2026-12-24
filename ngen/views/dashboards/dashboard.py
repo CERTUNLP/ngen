@@ -21,11 +21,12 @@ class DashboardView(APIView):
 
     def _get_presenter(self, request):
         """
-        Get the presenter. Network admin users get a scoped presenter
-        that filters data to their associated contacts/networks.
+        Get the presenter. Users who cannot list every event (network
+        admins) get a scoped presenter that filters data to their
+        associated contacts/networks.
         """
         user = request.user
-        if user.is_superuser or user.is_staff:
+        if user.is_superuser or user.is_staff or user.has_perm("ngen.view_event"):
             return DashboardPresenter(request)
         return NetworkAdminDashboardPresenter(request)
 

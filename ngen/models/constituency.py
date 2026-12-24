@@ -27,6 +27,15 @@ class NetworkManager(AddressManager):
         """
         return self.filter(**{network.field_name(): network.default()})
 
+    def of_user(self, user):
+        """
+        The networks the user is a contact of. Through a subquery, without
+        the join on the contacts: a prefetch of the networks of a contact
+        reuses the join of the last filter, and would then only keep the
+        networks where that contact is the user's.
+        """
+        return self.filter(pk__in=self.filter(contacts__users=user).values("pk"))
+
     def children_of(self, network: "Network"):
         """
         Return all networks that are children of the given network. Not necessarily already assigned to the network.
