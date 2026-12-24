@@ -4,6 +4,7 @@ from django.conf import settings
 from django.http import FileResponse, Http404, HttpResponse
 from django.utils.http import content_disposition_header
 from rest_framework import status
+from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -27,21 +28,28 @@ class MediaView(APIView):
     public files, the holder of a signed link, or a user whose credentials
     give access to the object the file belongs to. See ngen.media.
 
-    Credentials are checked first, as for any view: a request that carries a
-    stale token is refused before its signature is looked at. The browser
-    opens a signed link without a token, so this only concerns api clients.
+    The frontend fetches a file with the token of the session, and that
+    token may have just expired: credentials that are not valid any more do
+    not hide a signature that is. Without one they are refused as anywhere
+    else (401), so the client renews its token and asks again; the answer is
+    the same whether the file exists or not.
     """
 
     permission_classes = [AllowAny]
     throttle_scope = "media"
     schema = None  # not part of the api of the objects
 
+    def perform_authentication(self, request):
+        # Not refused yet: get() decides, once it knows about the signature
+        try:
+            request.user
+        except AuthenticationFailed as error:
+            request.failed_authentication = error
+
     def get(self, request, path):
         media_file = MediaFile(path)
         absolute = media_file.path
-        if absolute is None:
-            raise Http404
-        if media_file.is_public:
+        if absolute is not None and media_file.is_public:
             # Inline only the images, anything else is a download. An svg is
             # an image that may carry scripts: the policy keeps them from
             # running when the file is opened on its own
@@ -62,7 +70,15 @@ class MediaView(APIView):
         except SignatureExpired:
             signed, expired = False, True
         if signed:
+            if absolute is None:
+                raise Http404
             return self.download(absolute, media_file)
+        failed = getattr(request, "failed_authentication", None)
+        if failed is not None and not media_file.is_in_public_folder:
+            # Before looking at the file, so that it says nothing about it
+            raise failed
+        if absolute is None:
+            raise Http404
         user = request.user
         if user.is_authenticated and media_file.may_be_read_by(user):
             return self.download(absolute, media_file)
@@ -78,10 +94,11 @@ class MediaView(APIView):
 
     @staticmethod
     def open(absolute):
-        # A file removed since it was looked for is not found, like any other
+        # A file removed since it was looked for is not found, like any other.
+        # Anything else (permissions, the disk) is an error to be seen
         try:
             return open(absolute, "rb")
-        except OSError as error:
+        except (FileNotFoundError, NotADirectoryError) as error:
             raise Http404 from error
 
     @staticmethod

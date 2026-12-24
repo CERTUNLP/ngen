@@ -456,8 +456,8 @@ class EvidenceSerializer(AuditSerializerMixin):
         exclude = ["content_type", "object_id"]
 
     def to_representation(self, instance):
-        # The file is reachable only with a signature (see ngen.media): the
-        # frontend opens it as a plain link, without its credentials
+        # The file is reachable with this signature or with credentials (see
+        # ngen.media): the link works on its own, until it expires
         data = super().to_representation(instance)
         data["file"] = media.signed_url(instance.file, self.context.get("request"))
         return data

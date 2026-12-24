@@ -10,9 +10,10 @@ setting write to it, both for whoever administers the configuration; the
 evidence is stored under evidence/ and the attachments under their own
 folder, by paths the application builds, never the client.
 
-The frontend reaches a file through a plain link, without the token it
-sends on the API calls, so the links the API hands out carry a signature
-that expires; a client that does send its credentials needs no signature.
+The links the API hands out carry a signature that expires, so that a file
+can be reached through a plain link, without the token sent on the API
+calls; a client that does send its credentials needs no signature, and
+that is how the frontend downloads a file.
 """
 
 import mimetypes
@@ -95,13 +96,18 @@ class MediaFile:
         return path if os.path.isfile(path) else None
 
     @property
+    def is_in_public_folder(self):
+        """By its name alone, whether or not there is such a file"""
+        return self.name.startswith(PUBLIC_PREFIX)
+
+    @property
     def is_public(self):
         """
         A file of the public folder, and really in it: a link left there is
         not followed out of the folder, or it would hand out to anyone the
         evidence it points to
         """
-        if not self.name.startswith(PUBLIC_PREFIX):
+        if not self.is_in_public_folder:
             return False
         path = self.path
         if path is None:
