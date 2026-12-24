@@ -12,6 +12,7 @@ groups only Administrator holds anything on email messages.
 import json
 import os
 from importlib import import_module
+from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -274,6 +275,23 @@ class TestShippedGroupsOnTheQueue(APITestCase):
         names = set(Group.objects.values_list("name", flat=True))
         self.assertEqual(names, set(BEFORE_THE_SPLIT))
         self.assertTrue(QUEUE_GROUPS < names)
+        # and the migration knows every one it has to bring in line
+        panel = import_module("ngen.migrations.0046_email_panel_administrator_only")
+        self.assertEqual(set(panel.SHIPPED_GROUPS), names - QUEUE_GROUPS)
+
+    def test_syncgroups_gives_nothing_on_messages_back_to_the_other_groups(self):
+        for arguments in ([], ["--prune"]):
+            call_command("syncgroups", *arguments, stdout=StringIO())
+            for group in Group.objects.all():
+                with self.subTest(group=group.name, arguments=arguments):
+                    held = set(
+                        group.permissions.filter(
+                            codename__in=EVERY_PERMISSION
+                        ).values_list("codename", flat=True)
+                    )
+                    self.assertEqual(
+                        held, EVERY_PERMISSION if group.name in QUEUE_GROUPS else set()
+                    )
 
     def test_every_action_for_every_group(self):
         for group in Group.objects.all():
@@ -460,8 +478,11 @@ class TestQueuePermissionsMigrations(TestCase):
     def test_migrating_twice_grants_nothing_twice(self):
         group = self.group_with("queuer", "add_emailmessage")
         user = user_with("own_queuer", "add_emailmessage")
+        shipped = self.group_with("Analist", "view_case", *MODEL_PERMISSIONS)
         self.migrate()
         self.migrate()
+        self.assertEqual(shipped.permissions.count(), 1)
+        self.assertEqual(self.message_permissions(shipped), set())
         self.assertEqual(group.permissions.count(), 1 + len(QUEUE_PERMISSIONS))
         self.assertEqual(user.user_permissions.count(), 1 + len(QUEUE_PERMISSIONS))
         for codename in QUEUE_PERMISSIONS:
