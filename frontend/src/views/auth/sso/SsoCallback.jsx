@@ -12,6 +12,12 @@ import Loader from "../../../components/Loader/Loader";
 // expired or mismatched state): turn it into the message the login screen shows
 const ssoErrorMessage = (t, reason) => (reason === "expired" ? t("ngen.auth.sso.expired") : t("ngen.auth.sso.error"));
 
+// Where to go after the login comes in the fragment, which is whatever the link
+// that brought the browser here says: only a path of this application is taken
+// ("//host" and "/\host" are other sites for a browser, which also drops tabs
+// and line breaks before reading a url)
+const safeNext = (next) => (next && /^\/(?![/\\])\S*$/.test(next) ? next : "/home");
+
 const SsoCallback = () => {
   const navigate = useNavigate();
   // This is the first screen the browser loads when it comes back from the
@@ -31,7 +37,7 @@ const SsoCallback = () => {
     const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ""));
     const exchangeCode = fragment.get("code");
     const errorReason = fragment.get("error");
-    const nextUrl = fragment.get("next") || "/home";
+    const nextUrl = safeNext(fragment.get("next"));
 
     // The login expired or was never this browser's: show why and let the user
     // start over from the login screen instead of leaving them on a blank page

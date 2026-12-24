@@ -1,6 +1,7 @@
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, waitFor } from "@testing-library/react";
+import SsoCallback from "./SsoCallback";
 
 /**
  * What is covered here is where the browser ends up when it comes back from
@@ -16,13 +17,10 @@ const setAlert = vi.fn();
 vi.mock("react-router-dom", () => ({
   useNavigate: () => navigate
 }));
-// The translations are the ones of the hook: i18next itself knows nothing here,
-// the way it knows nothing while they are still being fetched
+// The message has to be the one the hook translates. A new `t` on every render
+// is what a change of language looks like from inside the component
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key) => `translated:${key}` })
-}));
-vi.mock("i18next", () => ({
-  default: { t: (key) => key }
 }));
 vi.mock("../../../store", () => ({
   default: { dispatch: (...args) => dispatch(...args) }
@@ -36,8 +34,6 @@ vi.mock("../../../api/services/auth", () => ({
 vi.mock("../../../components/Loader/Loader", () => ({
   default: () => null
 }));
-
-import SsoCallback from "./SsoCallback";
 
 const landWith = (fragment) => {
   window.location.hash = fragment;
@@ -116,4 +112,18 @@ describe("SsoCallback", () => {
     expect(dispatch.mock.calls[0][0].payload).toEqual({ user: { id: 1 }, token: "access" });
     expect(setAlert).not.toHaveBeenCalled();
   });
+
+  it.each(["https://evil.test/", "//evil.test/", "/\\evil.test/", "/\t/evil.test/", "evil"])(
+    "does not follow a next that is not a path of the application (%s)",
+    async (next) => {
+      fetch.mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve({ access_token: "access", user_data: { id: 1 } })
+      });
+
+      landWith(`#code=abc&next=${encodeURIComponent(next)}`);
+
+      await waitFor(() => expect(navigate).toHaveBeenCalledWith("/home", { replace: true }));
+    }
+  );
 });
