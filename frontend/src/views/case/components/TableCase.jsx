@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Alert, Button, Form, Modal, Row, Spinner, Table } from "react-bootstrap";
 import CrudButton from "components/Button/CrudButton";
+import PermissionCheck from "components/Auth/PermissionCheck";
 import { deleteCase, patchCaseState } from "api/services/cases";
 import ModalConfirm from "components/Modal/ModalConfirm";
 import Ordering from "components/Ordering/Ordering";
@@ -18,6 +19,7 @@ import TaxonomyComponent from "views/tanstackquery/TaxonomyComponent";
 import { getState } from "api/services/states";
 import apiInstance from "api/api";
 import setAlert from "utils/setAlert";
+import { closeCasePermission } from "utils/networkAdmin";
 
 
 
@@ -68,6 +70,7 @@ const TableCase = ({
   const [list, setList] = useState([]);
   const [showCloseCaseModal, setShowCloseCaseModal] = useState(false);
   const [closeCaseInfo, setCloseCaseInfo] = useState(null);
+
   const [closingCase, setClosingCase] = useState(false);
   const [solvedCases, setSolvedCases] = useState(new Set());
 
@@ -417,17 +420,19 @@ const TableCase = ({
                       <CrudButton type="delete" onClick={() => Delete(caseItem.url)} permissions="delete_case" />
                     ))}
                   {!disableCloseCase && (
-                    <Button
-                      type="button"
-                      className="btn-icon btn-rounded"
-                      variant="outline-success"
-                      title={t("ngen.case.close")}
-                      aria-label={t("ngen.case.close")}
-                      disabled={closingCase || solvedCases.has(caseItem.url)}
-                      onClick={() => handleCloseCaseClick(caseItem)}
-                    >
-                      <i className="fas fa-lock" />
-                    </Button>
+                    <PermissionCheck permissions={closeCasePermission(caseItem)}>
+                      <Button
+                        type="button"
+                        className="btn-icon btn-rounded"
+                        variant="outline-success"
+                        title={t("ngen.case.close")}
+                        aria-label={t("ngen.case.close")}
+                        disabled={closingCase || solvedCases.has(caseItem.url)}
+                        onClick={() => handleCloseCaseClick(caseItem)}
+                      >
+                        <i className="fas fa-lock" />
+                      </Button>
+                    </PermissionCheck>
                   )}
                 </td>
               </tr>

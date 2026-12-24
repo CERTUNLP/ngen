@@ -558,7 +558,7 @@ const routes = [
     path: "/tools/lookup",
     layout: AdminLayout,
     guard: PermissionGuard,
-    permissions: ["view_lookup"],
+    permissions: ["can_do_whois"],
     element: lazy(() => import("./views/tools/lookup/ShowLookup"))
   },
   {
@@ -751,7 +751,7 @@ const routes = [
     exact: "true",
     path: "/about",
     layout: AdminLayout,
-    guard: AuthGuard,
+    guard: PermissionGuard,
     permissions: ["view_about_page"],
     element: lazy(() => import("./views/home/About.jsx")),
   },
@@ -759,7 +759,7 @@ const routes = [
     exact: "true",
     path: "/email-queue",
     layout: AdminLayout,
-    guard: AuthGuard,
+    guard: PermissionGuard,
     permissions: ["view_emailmessage"],
     element: lazy(() => import("./views/emailqueue/EmailQueue.jsx")),
   },

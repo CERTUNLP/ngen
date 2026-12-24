@@ -2328,6 +2328,16 @@
         "view_outstandingtoken",
         "token_blacklist",
         "outstandingtoken"
+      ],
+      [
+        "view_userprofile",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "change_userprofile",
+        "ngen",
+        "custompermissionsupport"
       ]
     ]
   }
@@ -2622,6 +2632,16 @@
         "view_taggeditem",
         "taggit",
         "taggeditem"
+      ],
+      [
+        "view_userprofile",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "change_userprofile",
+        "ngen",
+        "custompermissionsupport"
       ]
     ]
   }
@@ -2751,6 +2771,16 @@
         "delete_taxonomy",
         "ngen",
         "taxonomy"
+      ],
+      [
+        "view_userprofile",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "change_userprofile",
+        "ngen",
+        "custompermissionsupport"
       ]
     ]
   }

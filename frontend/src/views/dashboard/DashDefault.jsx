@@ -15,12 +15,16 @@ import { getMinifiedFeed } from "../../api/services/feeds";
 import { useTranslation } from "react-i18next";
 import { currentUserHasPermissions } from "utils/permissions";
 import PermissionCheck from "components/Auth/PermissionCheck";
+import { dashboardBasePath } from "utils/networkAdmin";
 
 const DashDefault = ({ routeParams }) => {
   // TODO: Remove this when home page is implemented
   if (!currentUserHasPermissions(["view_dashboard"])) {
     return <React.Fragment></React.Fragment>;
   }
+
+  // Events and cases come from the same presenter, scoped or not as a whole
+  const basePath = dashboardBasePath();
 
   const [dashboardFeed, setDashboardFeed] = useState([]);
   const [dashboardEvent, setDashboardEvent] = useState([]);
@@ -256,10 +260,17 @@ const DashDefault = ({ routeParams }) => {
             </Card>
           </Col>
           <Col>
-            <DashboardEvent list={dashboardEvent} feedNames={feedNames} taxonomyNames={taxonomyNames} loading={loadingEvents} />
+            <DashboardEvent
+              list={dashboardEvent}
+              feedNames={feedNames}
+              taxonomyNames={taxonomyNames}
+              loading={loadingEvents}
+              basePath={basePath}
+              casesBasePath={basePath}
+            />
           </Col>
           <Col>
-            <DashboardCases list={dashboardCases} loading={loadingCases} />
+            <DashboardCases list={dashboardCases} loading={loadingCases} basePath={basePath} />
           </Col>
         </PermissionCheck>
       </Row>

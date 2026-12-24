@@ -5,7 +5,7 @@ import { getMinifiedFeed } from "../../../api/services/feeds";
 import TableEvents from "../../event/components/TableEvents";
 import { useTranslation } from "react-i18next";
 
-const DashboardEvent = ({ list, loading, basePath }) => {
+const DashboardEvent = ({ list, loading, basePath, casesBasePath }) => {
   const { t } = useTranslation();
 
   const [taxonomyNames, setTaxonomyNames] = useState({});
@@ -53,6 +53,7 @@ const DashboardEvent = ({ list, loading, basePath }) => {
           disableMarkSolved={true}
           loading={loading}
           basePath={basePath}
+          casesBasePath={casesBasePath}
         />
       </Card>
     </div>
