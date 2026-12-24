@@ -1,28 +1,49 @@
 import { describe, expect, it, vi } from "vitest";
-import { closeCasePermission, networkAdminPath } from "./networkAdmin";
+import { closeCasePermission, dashboardBasePath } from "./networkAdmin";
 
-const hasPermissions = vi.fn();
+let user;
 
+// What utils/permissions answers for the user of the store
 vi.mock("utils/permissions", () => ({
-  currentUserHasPermissions: (...args) => hasPermissions(...args)
+  currentUserHasPermissions: (required) => user.is_superuser || required.every((p) => user.permissions.includes(p)),
+  userIsStaff: () => user.is_staff
 }));
 
-const holding = (...permissions) => hasPermissions.mockImplementation((required) => required.every((p) => permissions.includes(p)));
+const as = ({ permissions = [], is_staff = false, is_superuser = false }) => {
+  user = { permissions, is_staff, is_superuser };
+};
 
-describe("networkAdminPath", () => {
-  it("is empty for whoever may list the resource as an analyst", () => {
-    holding("view_event", "view_event_network_admin");
-    expect(networkAdminPath("event")).toBe("");
+/**
+ * The same rule as DashboardView._get_presenter of the api: the dashboard is
+ * the one of a network admin for whoever is not a superuser, not staff and
+ * may not list every event.
+ */
+describe("dashboardBasePath", () => {
+  it("is the network admin prefix for a network admin", () => {
+    as({ permissions: ["view_event_network_admin", "view_case_network_admin"] });
+    expect(dashboardBasePath()).toBe("/networkadmin");
   });
 
-  it("is the network admin prefix for whoever may list it only as one", () => {
-    holding("view_case_network_admin");
-    expect(networkAdminPath("case")).toBe("/networkadmin");
+  it("is empty for whoever may list every event", () => {
+    as({ permissions: ["view_event", "view_event_network_admin"] });
+    expect(dashboardBasePath()).toBe("");
   });
 
-  it("is empty for whoever may list it neither way", () => {
-    holding();
-    expect(networkAdminPath("event")).toBe("");
+  it("is empty for a staff member, whatever they may list", () => {
+    as({ is_staff: true, permissions: ["view_event_network_admin", "view_case_network_admin"] });
+    expect(dashboardBasePath()).toBe("");
+  });
+
+  it("is empty for a superuser", () => {
+    as({ is_superuser: true });
+    expect(dashboardBasePath()).toBe("");
+  });
+
+  it("does not depend on the cases: they are scoped along with the events", () => {
+    as({ permissions: ["view_event", "view_case_network_admin"] });
+    expect(dashboardBasePath()).toBe("");
+    as({ permissions: ["view_case", "view_event_network_admin"] });
+    expect(dashboardBasePath()).toBe("/networkadmin");
   });
 });
 

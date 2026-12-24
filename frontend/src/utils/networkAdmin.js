@@ -1,11 +1,13 @@
-import { currentUserHasPermissions } from "utils/permissions";
+import { currentUserHasPermissions, userIsStaff } from "utils/permissions";
 
 /**
- * Whoever may list a resource only as a network admin reaches it through
- * the network admin views: the prefix of the links to events or cases.
+ * The dashboard api tells its events and cases to whoever is not staff and
+ * may not list every event as to a network admin: only their share, with the
+ * links of the network admin api (DashboardView._get_presenter). The links of
+ * the dashboard follow the same rule, so they lead where the data came from.
+ * A superuser holds every permission.
  */
-const networkAdminPath = (resource) =>
-  !currentUserHasPermissions([`view_${resource}`]) && currentUserHasPermissions([`view_${resource}_network_admin`]) ? "/networkadmin" : "";
+const dashboardBasePath = () => (userIsStaff() || currentUserHasPermissions(["view_event"]) ? "" : "/networkadmin");
 
 /**
  * Closing a case is a PATCH to the url of the case, so the permission it asks
@@ -13,4 +15,4 @@ const networkAdminPath = (resource) =>
  */
 const closeCasePermission = (caseItem) => (caseItem?.url?.includes("/networkadmin/") ? "change_case_network_admin" : "change_case");
 
-export { networkAdminPath, closeCasePermission };
+export { dashboardBasePath, closeCasePermission };
