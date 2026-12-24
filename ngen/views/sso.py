@@ -87,7 +87,7 @@ def _sso_error_redirect(reason):
     return response
 
 
-def _restart_sso(next_url=None):
+def _restart_sso():
     """
     Start the SSO login over once, without a prompt. A fresh `state` is minted
     and validated as always, so an invalid callback is never accepted -the flow
@@ -99,15 +99,12 @@ def _restart_sso(next_url=None):
 
     The target is our own sso-login endpoint and, from there, the fixed
     OIDC_OP_AUTHORIZATION_ENDPOINT: no part of the destination comes from the
-    request, so there is no open redirect. `next_url` was already validated with
-    _is_safe_redirect when it was stored, and sso-login validates it again.
+    request, so there is no open redirect. No `next` is carried over either: the
+    callback being restarted was not accepted, so nothing its `state` points to
+    can be trusted -it may belong to a login somebody else started- and the
+    retried login lands on the default page.
     """
-    params = {"retry": "1"}
-    if next_url:
-        params["next"] = next_url
-    return HttpResponseRedirect(
-        f"{reverse('sso-login')}?{urllib.parse.urlencode(params)}"
-    )
+    return HttpResponseRedirect(f"{reverse('sso-login')}?retry=1")
 
 
 class SsoLoginView(APIView):
@@ -284,12 +281,13 @@ class SsoCallbackView(APIView):
             # Keycloak session may still be alive, so start the flow over once
             # and the user is logged back in with no prompt; only if this was
             # already the retry do we give up and show the login screen. The
-            # state is never accepted here, it is only regenerated.
+            # state is never accepted here, it is only regenerated: it is not
+            # even looked up, so the `next` of a login started somewhere else
+            # cannot choose where this browser lands.
             logger.warning("SSO callback state does not match the browser cookie")
             if already_retried:
                 return _sso_error_redirect("expired")
-            started = cache.get(f"sso_state_{state}")
-            return _restart_sso(started["next"] if started else None)
+            return _restart_sso()
 
         started = cache.get(f"sso_state_{state}")
         if started is None:

@@ -443,8 +443,8 @@ class TestSsoFlow(APITestCase):
         self.url_login = reverse("sso-login")
         self.url_callback = reverse("sso-callback")
 
-    def start(self):
-        response = self.client.get(self.url_login)
+    def start(self, **query):
+        response = self.client.get(self.url_login, query)
         query = response.url.split("?", 1)[1]
         from urllib.parse import parse_qs
 
@@ -499,6 +499,45 @@ class TestSsoFlow(APITestCase):
         self.assertIn(reverse("sso-login"), response.url)
         self.assertIn("retry=1", response.url)
         self.assertNotIn("#code=", response.url)
+
+    def test_a_restart_does_not_carry_the_next_of_a_state_that_is_not_ours(self):
+        """
+        Somebody else can start a login with the `next` of their choice and hand
+        its callback over: the restart must not look that state up, or they
+        would pick the page this browser lands on once it is logged in
+        """
+        _, params = self.start(next="/cases/42")
+        self.assertEqual(
+            cache.get(f"sso_state_{params['state']}")["next"], "/cases/42"
+        )
+        self.client.cookies.pop("sso_state")
+
+        response = self.client.get(
+            self.url_callback, {"code": "whatever", "state": params["state"]}
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_302_FOUND)
+        self.assertEqual(response.url, f"{reverse('sso-login')}?retry=1")
+        self.assertNotIn("next", response.url)
+
+    def test_a_login_overwritten_by_another_tab_restarts_the_flow_once(self):
+        """
+        Two tabs start a login and the cookie keeps the state of the last one.
+        The callback of the first is not this cookie's: it is not accepted, it
+        does not use up the login of the other tab, and it starts over once
+        """
+        _, first = self.start()
+        _, second = self.start()
+        self.assertNotEqual(first["state"], second["state"])
+        self.assertEqual(self.client.cookies["sso_state"].value, second["state"])
+
+        response = self.client.get(
+            self.url_callback, {"code": "whatever", "state": first["state"]}
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_302_FOUND)
+        self.assertEqual(response.url, f"{reverse('sso-login')}?retry=1")
+        self.assertIsNotNone(cache.get(f"sso_state_{second['state']}"))
 
     def test_a_state_that_was_never_started_restarts_the_flow_once(self):
         """
