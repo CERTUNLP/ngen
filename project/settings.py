@@ -18,6 +18,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from celery.schedules import crontab
+from django.core.exceptions import ImproperlyConfigured
 from django.utils.translation import gettext_lazy
 from django.utils.safestring import mark_safe
 
@@ -143,6 +144,35 @@ AUTH_PASSWORD_VALIDATORS = [
     },
 ]
 
+
+# Reverse proxies between the client and the api that append the address they
+# got the request from to X-Forwarded-For. The limits of the requests that carry
+# no credentials (login, registration, sso, signed links) are counted by client
+# address, read that many hops from the end of the header: the entries before
+# it are whatever the client chose to send.
+#
+# How many there are depends on the installation, so it is a setting. The
+# default is 1, the nginx of the ngen-frontend image, which is the only proxy
+# of an installation made with the compose files of the project.
+#   - 0: the api is reached directly; the header is ignored.
+#   - 2 or more: another proxy or load balancer in front of that nginx.
+# Too low and every client is counted as the proxy in front, sharing one limit
+# (requests are refused sooner, nothing is bypassed); too high and the address
+# is read from the part of the header the client writes, so a client gets a
+# fresh limit by changing it.
+def _num_proxies():
+    raw = os.environ.get("NGEN_NUM_PROXIES", "").strip()
+    if not raw:
+        return 1
+    if not re.fullmatch(r"[0-9]+", raw):
+        raise ImproperlyConfigured(
+            f"NGEN_NUM_PROXIES must be 0 or a positive integer, not {raw!r}"
+        )
+    return int(raw)
+
+
+NUM_PROXIES = _num_proxies()
+
 REST_FRAMEWORK = {
     # Use Django's standard `django.contrib.auth` permissions,
     # or allow read-only access for unauthenticated users.
@@ -181,11 +211,8 @@ REST_FRAMEWORK = {
         # worker while it lasts
         "media": os.environ.get("NGEN_THROTTLE_MEDIA", "60/min"),
     },
-    # An anonymous request is counted by address. Behind the nginx of the stack,
-    # which appends the client to X-Forwarded-For, the client is the last
-    # address of the header; a client cannot pick a bucket of its own by
-    # sending the header, as long as this is the number of proxies in front
-    "NUM_PROXIES": int(os.environ.get("NGEN_NUM_PROXIES", "1")),
+    # An anonymous request is counted by address, see NUM_PROXIES below
+    "NUM_PROXIES": NUM_PROXIES,
 }
 
 # Without this django keeps the cache inside each process, and the sso login,
