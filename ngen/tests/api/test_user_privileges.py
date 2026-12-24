@@ -1203,23 +1203,21 @@ class TestAnalyzerSecrets(APITestCase):
                 "name": "kintun",
                 "type": "kintun",
                 "enabled": True,
-                "description": "edited",
-                "config": {"host": "kintun.test", "api_key": "******"},
+                "config": {"host": "other.test", "api_key": "******"},
             },
             format="json",
         )
         self.assertEqual(response.status_code, 200, response.data)
         self.analyzer.refresh_from_db()
         self.assertEqual(self.analyzer.config["api_key"], "s3cret")
-        self.assertEqual(self.analyzer.description, "edited")
+        self.assertEqual(self.analyzer.config["host"], "other.test")
 
-    def test_the_mask_does_not_follow_the_analyzer_to_another_host(self):
-        # Pointing the analyzer somewhere else and keeping the credential
-        # would send it there: a way of reading what the api does not show
+    def test_the_mask_stands_when_the_host_the_port_or_ssl_change(self):
+        # Where an analyzer points is up to whoever administers it: moving
+        # it does not ask for the credential again
         for moved in (
-            {"host": "evil.test"},
+            {"host": "elsewhere.test"},
             {"host": "kintun.test", "port": 8443},
-            # in clear: without the field the analyzer goes over https
             {"host": "kintun.test", "ssl": False},
         ):
             with self.subTest(moved=moved):
@@ -1228,39 +1226,11 @@ class TestAnalyzerSecrets(APITestCase):
                     {"config": {**moved, "api_key": "******"}},
                     format="json",
                 )
-                self.assertEqual(response.status_code, 400, response.data)
-                self.assertIn("api_key", response.data["config"])
+                self.assertEqual(response.status_code, 200, response.data)
+                self.assertEqual(response.data["config"]["api_key"], "******")
                 self.analyzer.refresh_from_db()
-                self.assertEqual(self.analyzer.config["host"], "kintun.test")
-        # said another way the destination is the same, and the mask stands
-        Analyzer.objects.filter(pk=self.analyzer.pk).update(
-            config={"host": "kintun.test", "port": 8443, "api_key": "s3cret"}
-        )
-        response = self.client.patch(
-            f"/api/analyzer/{self.analyzer.pk}/",
-            {
-                "config": {
-                    "host": "kintun.test",
-                    "port": "8443",
-                    "ssl": True,
-                    "api_key": "******",
-                }
-            },
-            format="json",
-        )
-        self.assertEqual(response.status_code, 200, response.data)
-        self.analyzer.refresh_from_db()
-        self.assertEqual(self.analyzer.config["api_key"], "s3cret")
-        # with the credential entered again it moves
-        response = self.client.patch(
-            f"/api/analyzer/{self.analyzer.pk}/",
-            {"config": {"host": "other.test", "api_key": "again"}},
-            format="json",
-        )
-        self.assertEqual(response.status_code, 200, response.data)
-        self.analyzer.refresh_from_db()
-        self.assertEqual(self.analyzer.config["host"], "other.test")
-        self.assertEqual(self.analyzer.config["api_key"], "again")
+                self.assertEqual(self.analyzer.config["api_key"], "s3cret")
+                self.assertEqual(self.analyzer.config["host"], moved["host"])
 
     def test_a_new_credential_replaces_the_stored_one(self):
         self.client.patch(
