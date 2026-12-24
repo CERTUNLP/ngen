@@ -49,6 +49,29 @@ def effective_permissions(user):
     }
 
 
+def users_within_reach(actor):
+    """
+    The users the actor holds everything of, as a queryset: the ones
+    UserSerializer.within_reach answers for one by one. Nobody is beyond a
+    superuser; for anyone else a superuser is, and so is a staff member for
+    whoever is not one, and whoever has, on their own or through a group, a
+    permission the actor lacks.
+    """
+    users = User.objects.all()
+    if actor.is_superuser:
+        return users
+    held = Permission.objects.filter(Q(user=actor) | Q(group__user=actor))
+    lacked = Permission.objects.exclude(pk__in=held.values("pk"))
+    beyond = (
+        Q(is_superuser=True)
+        | Q(user_permissions__in=lacked)
+        | Q(groups__permissions__in=lacked)
+    )
+    if not actor.is_staff:
+        beyond |= Q(is_staff=True)
+    return users.exclude(pk__in=User.objects.filter(beyond).values("pk"))
+
+
 def holds_all(actor, permissions):
     """
     Whether the actor holds every one of the given Permission objects, on

@@ -3,12 +3,21 @@ from django.contrib import admin
 from django.contrib.auth.admin import GroupAdmin, UserAdmin
 from django.contrib.auth.forms import AdminPasswordChangeForm
 from django.contrib.auth.models import Group
+from rest_framework_simplejwt.token_blacklist.models import (
+    BlacklistedToken,
+    OutstandingToken,
+)
 from taggit.models import (
     Tag as TagOriginal,
 )  #  Import the original Tag model from taggit
 
 from ngen.models import *
-from ngen.serializers.auth import UserSerializer, holds_all, revoke_tokens
+from ngen.serializers.auth import (
+    UserSerializer,
+    holds_all,
+    revoke_tokens,
+    users_within_reach,
+)
 
 # The admins these packages register, loaded here so that they are there to
 # be replaced below whatever the order of the applications
@@ -130,10 +139,9 @@ class NgenGroupAdmin(GroupAdmin):
 
 class SuperuserOnlyAdmin:
     """
-    For what the packages register on the admin site and no group should
-    reach through a model permission: the api tokens and the refresh tokens
-    of every user, shown in full and good to sign in as them, and the
-    periodic tasks, which run any task of the application with any argument.
+    For the periodic tasks the task package registers on the admin site: one
+    of them runs any task of the application with any argument, which no
+    group should reach through a model permission.
     """
 
     def has_module_permission(self, request):
@@ -152,16 +160,53 @@ class SuperuserOnlyAdmin:
         return request.user.is_superuser and super().has_delete_permission(request, obj)
 
 
-SUPERUSER_ONLY = ("authtoken", "token_blacklist", "django_celery_beat")
+class TokensWithinReachAdmin:
+    """
+    For the api tokens and the refresh tokens the token packages register on
+    the admin site. They are shown in full and either is good to sign in as
+    its user, so the permissions on them, which the administrators hold to
+    act on the tokens of the users, follow the rule of the users: whoever is
+    not a superuser sees and acts on the tokens of the users within their
+    reach, their own among them, and on no others.
+    """
+
+    def owners(self, request):
+        return users_within_reach(request.user)
+
+    def get_queryset(self, request):
+        tokens = super().get_queryset(request)
+        if request.user.is_superuser:
+            return tokens
+        owner = "token__user" if self.model is BlacklistedToken else "user"
+        return tokens.filter(**{f"{owner}__in": self.owners(request)})
+
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        # what a token is made for, moved to or blacklisted of
+        if not request.user.is_superuser:
+            if db_field.name == "user":
+                kwargs["queryset"] = self.owners(request)
+            elif db_field.name == "token":
+                kwargs["queryset"] = OutstandingToken.objects.filter(
+                    user__in=self.owners(request)
+                )
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
+
+REPLACED_ADMINS = {
+    "authtoken": TokensWithinReachAdmin,
+    "token_blacklist": TokensWithinReachAdmin,
+    "django_celery_beat": SuperuserOnlyAdmin,
+}
 
 for model, registered in list(admin.site._registry.items()):
-    if model._meta.app_label in SUPERUSER_ONLY:
+    rule = REPLACED_ADMINS.get(model._meta.app_label)
+    if rule is not None:
         admin.site.unregister(model)
         admin.site.register(
             model,
             type(
-                f"SuperuserOnly{type(registered).__name__}",
-                (SuperuserOnlyAdmin, type(registered)),
+                f"{rule.__name__[:-5]}{type(registered).__name__}",
+                (rule, type(registered)),
                 {},
             ),
         )
