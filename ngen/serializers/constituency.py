@@ -124,6 +124,18 @@ class ContactNetworksItemSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class ContactNetworksQuerySerializer(serializers.Serializer):
+    """
+    The query of the contact lookup: an email, trimmed and well formed, no
+    longer than the username of a contact can be. Should the parameter come
+    more than once, the last one counts.
+    """
+
+    email = serializers.EmailField(
+        max_length=models.Contact._meta.get_field("username").max_length
+    )
+
+
 class ContactNetworksSerializer(serializers.ModelSerializer):
     """
     A contact looked up by email together with its active networks, for

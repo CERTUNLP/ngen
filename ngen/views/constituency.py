@@ -2,8 +2,8 @@ from django.shortcuts import get_object_or_404
 import django_filters
 from django.db.models import Count, Prefetch
 from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import OpenApiParameter, extend_schema
-from rest_framework.exceptions import NotFound, ValidationError
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
+from rest_framework.exceptions import NotFound
 from rest_framework import filters, viewsets, mixins
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
@@ -196,12 +196,21 @@ class ContactNetworksView(APIView):
                 description="Email of the contact, matched whole and ignoring case.",
             )
         ],
-        responses={200: serializers.ContactNetworksSerializer},
+        responses={
+            200: serializers.ContactNetworksSerializer,
+            400: OpenApiResponse(
+                description="The email is missing or is not an email address."
+            ),
+            404: OpenApiResponse(description="No email contact has that address."),
+        },
     )
     def get(self, request):
-        email = request.query_params.get("email", "").strip()
-        if not email:
-            raise ValidationError({"email": ["This field is required."]})
+        # Checked as an email before it reaches the database: what cannot be
+        # the address of a contact is a bad request, not a contact that is
+        # missing, and a NUL byte would otherwise fail inside the query
+        query = serializers.ContactNetworksQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        email = query.validated_data["email"]
 
         active_networks = Prefetch(
             "networks",

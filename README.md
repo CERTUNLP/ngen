@@ -112,6 +112,6 @@ Another system that holds people's emails can ask ngen which networks a contact 
 GET /api/contact/networks/?email=soporte@cert.unlp.edu.ar
 ```
 
-It answers the contact (name, username, type, role, priority) and the active networks it is directly attached to (`cidr`, `domain`, `type` and its entity), or 404 when no email contact matches whole, ignoring case. Subnetworks are implied by the networks returned and are not listed.
+It answers the contact (name, username, type, role, priority) and the active networks it is directly attached to (`cidr`, `domain`, `type` and its entity), or 404 when no email contact matches whole, ignoring case; an `email` that is missing, longer than 255 characters or not a well formed address is a 400, so a contact whose username is not one cannot be looked up. Subnetworks are implied by the networks returned and are not listed.
 
 Give the calling system an account of its own with just the permission `Can look up a contact and its active networks by email` (`ngen.view_contact_networks`) and an API token from `POST /api/token/simple/` with its credentials, to be sent as `Authorization: Token <key>`. The Administrator and Analist roles have the permission too. The lookup is rate limited per account (`NGEN_THROTTLE_CONTACT_NETWORKS`, default `120/min`).
