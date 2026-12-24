@@ -445,10 +445,10 @@ class TestSsoFlow(APITestCase):
 
     def start(self, **query):
         response = self.client.get(self.url_login, query)
-        query = response.url.split("?", 1)[1]
+        asked = response.url.split("?", 1)[1]
         from urllib.parse import parse_qs
 
-        return response, {k: v[0] for k, v in parse_qs(query).items()}
+        return response, {k: v[0] for k, v in parse_qs(asked).items()}
 
     def test_the_authorization_request_asks_for_a_code_only_this_login_can_use(self):
         response, params = self.start()
@@ -474,7 +474,7 @@ class TestSsoFlow(APITestCase):
         A state that is born expired -and a cookie the browser drops at once-
         would leave no SSO login able to finish
         """
-        for timeout in (0, -30):
+        for timeout in (0, -30, True, "600"):
             with self.subTest(timeout=timeout), override_settings(
                 SSO_STATE_TIMEOUT=timeout
             ):
@@ -599,6 +599,20 @@ class TestSsoFlow(APITestCase):
         self.assertIn("#error=expired", response.url)
         self.assertNotIn(reverse("sso-login"), response.url)
 
+    def test_a_state_that_is_not_ascii_is_not_an_error_of_the_server(self):
+        """
+        The state of the query is whatever the request says: one that cannot be
+        compared as text is a state that does not match, not a 500
+        """
+        self.client.cookies["sso_state"] = "n_made-up"
+
+        response = self.client.get(
+            self.url_callback, {"code": "whatever", "state": "n_ñandú"}
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_302_FOUND)
+        self.assertEqual(response.url, f"{reverse('sso-login')}?retry=1")
+
     def test_giving_up_forgets_the_cookie_of_the_login(self):
         """
         The login screen is the end of this attempt: its cookie is removed, on
@@ -620,6 +634,7 @@ class TestSsoFlow(APITestCase):
         response = self.client.get(self.url_callback, {"state": "whatever"})
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.json(), {"error": "invalid"})
 
     def test_a_callback_without_a_code_is_sent_back_to_the_login(self):
         response = self.client.get(self.url_callback, {"state": "whatever"})

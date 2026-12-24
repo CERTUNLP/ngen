@@ -65,14 +65,15 @@ def _state_timeout():
     """
     Lifetime of the login `state` (anti-CSRF window of the OIDC flow). Read
     from settings so a deployment can line it up with the Keycloak realm
-    "login timeout"; it stays short on purpose and must not outlast it.
+    "login timeout"; it stays short on purpose and must not outlast it. Anything
+    that is not a positive whole number of seconds falls back to the default.
     """
     timeout = getattr(settings, "SSO_STATE_TIMEOUT", SSO_STATE_TIMEOUT)
-    if not isinstance(timeout, int) or timeout <= 0:
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
         # Zero or less would write a state that is already expired (and a
         # cookie the browser drops at once), so no SSO login could ever finish
         logger.warning(
-            "SSO_STATE_TIMEOUT must be a positive number of seconds, using %s",
+            "SSO_STATE_TIMEOUT must be a positive whole number of seconds, using %s",
             SSO_STATE_TIMEOUT,
         )
         return SSO_STATE_TIMEOUT
@@ -273,8 +274,10 @@ class SsoCallbackView(APIView):
 
         code = request.GET.get("code")
         state = request.GET.get("state", "")
-        # Marked in the state by _restart_sso, so it survives the round trip to
-        # Keycloak even when the cookie does not
+        # Marked in the state by sso-login when _restart_sso sent the browser
+        # there (retry=1), so it survives the round trip to Keycloak even when
+        # the cookie does not. Anybody can ask for a marked state: all it does
+        # is give up the one automatic retry
         already_retried = state.startswith(SSO_STATE_PREFIX_RETRY)
 
         if not code:
@@ -285,7 +288,10 @@ class SsoCallbackView(APIView):
         if not state:
             return _sso_error_redirect("invalid")
 
-        if not secrets.compare_digest(state, request.COOKIES.get(SSO_STATE_COOKIE, "")):
+        # As bytes: compare_digest refuses text that is not ascii, and the state
+        # of the query is whatever the request says
+        cookie_state = request.COOKIES.get(SSO_STATE_COOKIE, "")
+        if not secrets.compare_digest(state.encode(), cookie_state.encode()):
             # The cookie is gone or does not match (its window passed, another
             # tab overwrote it, the login finished in another browser). The
             # Keycloak session may still be alive, so start the flow over once
