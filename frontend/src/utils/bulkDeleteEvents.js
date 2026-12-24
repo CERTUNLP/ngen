@@ -4,8 +4,7 @@
 // events that follow, in a tree of a single level. Deleting a parent deletes the events merged
 // into it, so the user is told how many go with it before confirming.
 
-// Events are compared by id: the same event has one URL in the regular API and another one in the
-// network admin API, and `parent` is always serialized with the regular one.
+// Events are compared by id, which is the same in every URL of an event
 const eventId = (url) =>
   String(url ?? "")
     .split("/")
@@ -61,10 +60,10 @@ const countMergedEvents = async (event, fetchEvent) => {
 //   selectedUrls: URLs chosen by the user
 //   infoById: id -> eventInfo of the selected events (see loadDeletionInfo)
 // Returns:
-//   toDelete: selected URLs to request; the ones under another selected event are left out,
-//     because deleting that ancestor already deletes them
-//   cascadeByUrl: url of toDelete -> { selectedUrls, merged }: its descendants, split into the ones
-//     the user also selected (they share its outcome) and how many were not selected
+//   toDelete: selected URLs to request; the ones merged into another selected event are left out,
+//     because deleting that parent already deletes them
+//   cascadeByUrl: url of toDelete -> { selectedUrls, merged }: the events merged into it, split into
+//     the ones the user also selected (they share its outcome) and how many were not selected
 //   cascaded: events that are deleted without having been selected
 //   inCase: selected events that belong to a case
 const getDeletionScope = (selectedUrls, infoById) => {
@@ -82,6 +81,7 @@ const getDeletionScope = (selectedUrls, infoById) => {
     if (info.parent) link(info.parent, id);
   });
 
+  // Merging makes a single level, but the relations are followed to the end all the same
   const descendantsOf = (id) => {
     const found = new Set();
     const stack = [id];

@@ -43,7 +43,7 @@ describe("deleteEvents", () => {
     expect(summary.failedUrls).toEqual([]);
   });
 
-  it("counts the selected events deleted with an ancestor and mentions the ones not selected", async () => {
+  it("counts the selected events deleted with their parent and mentions the ones not selected", async () => {
     remove.mockResolvedValue({ status: 204 });
 
     await deleteEvents([url(1)], { [url(1)]: { selectedUrls: [url(3)], merged: 2 } });

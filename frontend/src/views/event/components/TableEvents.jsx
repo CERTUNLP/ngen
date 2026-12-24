@@ -91,12 +91,12 @@ const TableEvents = ({
   const modalDelete = (event) => {
     setDeleteUrl(event.url);
     deleteUrlRef.current = event.url;
-    // What the list had is shown at once, and corrected if events were merged into it since
-    setDeleteMerged((event.children || []).length);
-    setRemove(true);
+    // The confirmation opens once the events merged into it were counted again, so it can't be
+    // confirmed without the warning; unless another event was chosen meanwhile
     countMergedEvents(event, getEvent).then((merged) => {
-      // Unless another event was chosen meanwhile
-      if (deleteUrlRef.current === event.url) setDeleteMerged(merged);
+      if (deleteUrlRef.current !== event.url) return;
+      setDeleteMerged(merged);
+      setRemove(true);
     });
   };
 

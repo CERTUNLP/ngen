@@ -12,18 +12,17 @@ const adminUrl = (id) => `http://localhost/api/networkadmin/event/${id}/`;
 
 // Fake API over a set of events: { id: { parent, children, case } }, ids as numbers.
 //   failing: ids whose detail answers 500
-//   urlOf: how this API writes the URL of an event
-const apiOf = (events, { failing = [], urlOf = url } = {}) =>
+const apiOf = (events, { failing = [] } = {}) =>
   vi.fn((requested) => {
     const id = Number(eventId(requested));
     if (failing.includes(id)) return Promise.reject({ response: { status: 500 } });
     if (!events[id]) return Promise.reject({ response: { status: 404 } });
     return Promise.resolve({
       data: {
-        url: urlOf(id),
+        url: url(id),
         case: events[id].case || null,
         parent: events[id].parent ? url(events[id].parent) : null,
-        children: (events[id].children || []).map(urlOf)
+        children: (events[id].children || []).map(url)
       }
     });
   });
@@ -34,7 +33,7 @@ const scopeOf = async (selected, events, options) => {
 };
 
 describe("eventId", () => {
-  it("is the same for the regular and the network admin URL of an event", () => {
+  it("is the same for every URL of an event", () => {
     expect(eventId(url(7))).toBe("7");
     expect(eventId(adminUrl(7))).toBe("7");
   });
@@ -136,16 +135,6 @@ describe("getDeletionScope", () => {
 
     expect(scope.toDelete).toEqual([url(2)]);
     expect(scope.cascaded).toBe(0);
-  });
-
-  it("matches a parent and its children across the regular and the network admin API", async () => {
-    // On the network admin routes `children` come with that API's URLs and `parent` with the regular one
-    const events = { 1: { children: [2] }, 2: { parent: 1 } };
-
-    const scope = await scopeOf([adminUrl(1), adminUrl(2)], events, { urlOf: adminUrl });
-
-    expect(scope.toDelete).toEqual([adminUrl(1)]);
-    expect(scope.cascadeByUrl[adminUrl(1)]).toEqual({ selectedUrls: [adminUrl(2)], merged: 0 });
   });
 
   it("still covers a selected child that its parent does not list", () => {

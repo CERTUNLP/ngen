@@ -282,9 +282,9 @@ const ListEvent = ({ routeParams }) => {
   };
 
   // Events can be merged after their page was loaded (e.g. auto-merge of new events), so the
-  // selected events are read again before computing what the deletion will affect. The confirmation only opens once that is done
-  // and the selection didn't change meanwhile; otherwise the warnings and the deletion would rely
-  // on stale relations.
+  // selected events are read again before computing what the deletion will affect. The
+  // confirmation only opens once that is done and the selection didn't change meanwhile; otherwise
+  // the warnings and the deletion would rely on stale relations.
   const openDeleteConfirm = () => {
     if (loadingDeleteScope) return;
     setLoadingDeleteScope(true);
