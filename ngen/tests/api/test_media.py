@@ -1,18 +1,24 @@
 import os
 import shutil
 import tempfile
+from unittest.mock import patch
 
 from django.contrib.auth.models import Permission
 from django.contrib.contenttypes.models import ContentType
+from django.core.cache import cache
+from django.core.exceptions import ImproperlyConfigured
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.conf import settings
 from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
-from rest_framework.test import APIClient, APITestCase
+from rest_framework.test import APIClient, APIRequestFactory, APITestCase
+from rest_framework.throttling import ScopedRateThrottle
 
 from ngen import media
+from ngen.views.media import PRIVATE_CSP, PUBLIC_CSP
+from project.settings import _num_proxies
 from ngen.models import (
     Announcement,
     Case,
@@ -165,6 +171,107 @@ class MediaTestCase(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(b"".join(response.streaming_content), b"logo")
         self.assertFalse(response["Content-Disposition"].startswith("attachment"))
+        self.assertEqual(response["Content-Security-Policy"], PUBLIC_CSP)
+        self.assertEqual(response["X-Content-Type-Options"], "nosniff")
+
+    def test_a_public_svg_is_shown_but_its_scripts_do_not_run(self):
+        # an svg is a public resource of the site like any other image, and
+        # stays one: what keeps its scripts from running is the policy
+        name = f"{settings.CONSTANCE_FILE_ROOT}/logo.svg"
+        svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+        with open(os.path.join(self.media_root, name), "wb") as f:
+            f.write(svg)
+        response = self.client.get(self.media_url(name))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(b"".join(response.streaming_content), svg)
+        self.assertEqual(response["Content-Type"], "image/svg+xml")
+        self.assertTrue(response["Content-Disposition"].startswith("inline"))
+        policy = response["Content-Security-Policy"]
+        self.assertIn("sandbox", policy)
+        self.assertIn("default-src 'none'", policy)
+        self.assertNotIn("script-src", policy)
+        self.assertNotIn("allow-scripts", policy)
+        self.assertEqual(response["X-Content-Type-Options"], "nosniff")
+
+    # The public folder and the evidence are kept apart
+
+    def test_evidence_is_never_stored_in_the_public_folder(self):
+        # whatever the client names the file: the folder comes from the object
+        event = self.create_event("10.10.1.2")
+        public = os.path.join(self.media_root, settings.CONSTANCE_FILE_ROOT)
+        before = sorted(os.listdir(public))
+        for upload in [
+            f"{settings.CONSTANCE_FILE_ROOT}/x.png",
+            f"../{settings.CONSTANCE_FILE_ROOT}/x.png",
+            f"../../{settings.CONSTANCE_FILE_ROOT}/teamlogo.png",
+            f"/{settings.CONSTANCE_FILE_ROOT}/x.png",
+        ]:
+            with self.subTest(upload=upload):
+                evidence = Evidence.objects.create(
+                    file=SimpleUploadedFile(upload, upload.encode()),
+                    content_type=ContentType.objects.get_for_model(event),
+                    object_id=event.id,
+                )
+                self.assertTrue(
+                    evidence.file.name.startswith(f"evidence/Event/{event.id}/")
+                )
+                self.assertNotIn("..", evidence.file.name)
+                self.assertFalse(media.MediaFile(evidence.file.name).is_public)
+        self.assertEqual(sorted(os.listdir(public)), before)
+
+    def test_evidence_sent_through_the_api_is_not_stored_in_the_public_folder(self):
+        public = os.path.join(self.media_root, settings.CONSTANCE_FILE_ROOT)
+        before = sorted(os.listdir(public))
+        known = set(Evidence.objects.values_list("id", flat=True))
+        response = self.client_for("ngen").patch(
+            f"/api/event/{self.own_event.id}/",
+            {
+                "evidence": SimpleUploadedFile(
+                    f"../../{settings.CONSTANCE_FILE_ROOT}/teamlogo.png", b"evidence"
+                )
+            },
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        created = Evidence.objects.exclude(id__in=known)
+        self.assertEqual(created.count(), 1)
+        name = created.get().file.name
+        self.assertTrue(name.startswith(f"evidence/Event/{self.own_event.id}/"))
+        self.assertNotIn("..", name)
+        self.assertEqual(sorted(os.listdir(public)), before)
+        with open(os.path.join(self.media_root, self.logo), "rb") as f:
+            self.assertEqual(f.read(), b"logo")
+        # and it is not served to whoever sends no credentials
+        response = self.client.get(self.media_url(name))
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_a_link_in_the_public_folder_does_not_hand_out_what_it_points_to(self):
+        target = os.path.join(self.media_root, self.own_evidence.file.name)
+        name = f"{settings.CONSTANCE_FILE_ROOT}/link.html"
+        link = os.path.join(self.media_root, name)
+        os.symlink(target, link)
+        self.addCleanup(os.remove, link)
+        for client in [self.client, self.client_for("analyst")]:
+            response = client.get(self.media_url(name))
+            self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_only_who_administers_the_configuration_uploads_the_logo(self):
+        url = "/api/constance/upload/team_logo"
+        upload = {"file": SimpleUploadedFile("logo.png", b"other")}
+        response = self.client.put(url, upload, format="multipart")
+        self.assertIn(
+            response.status_code,
+            [status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN],
+        )
+        for username in ["analyst", "outsider", "netadmin"]:
+            with self.subTest(username=username):
+                upload = {"file": SimpleUploadedFile("logo.png", b"other")}
+                response = self.client_for(username).put(
+                    url, upload, format="multipart"
+                )
+                self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        with open(os.path.join(self.media_root, self.logo), "rb") as f:
+            self.assertEqual(f.read(), b"logo")
 
     def test_a_public_file_that_is_not_an_image_is_only_downloaded(self):
         name = f"{settings.CONSTANCE_FILE_ROOT}/x.html"
@@ -252,6 +359,74 @@ class MediaTestCase(APITestCase):
         response = self.client_for("outsider").get(wrong)
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
+    def test_an_expired_signature_falls_back_to_the_credentials(self):
+        own = self.media_url(self.own_evidence.file.name)
+        expired = (
+            f"{own}?{media.SIGNATURE_PARAM}={media.sign(self.own_evidence.file.name)}"
+        )
+        with override_settings(MEDIA_URL_MAX_AGE=-1):
+            response = self.client_for("analyst").get(expired)
+            self.assertServed(response, b"<b>own</b>", "own.html")
+            response = self.client_for("outsider").get(expired)
+            self.assertEqual(response.status_code, status.HTTP_410_GONE)
+
+    def test_a_django_session_is_credentials_too(self):
+        # the admin and the browsable api log in with a session cookie
+        own = self.media_url(self.own_evidence.file.name)
+        other = self.media_url(self.other_evidence.file.name)
+        for username, name, expected in [
+            ("analyst", own, status.HTTP_200_OK),
+            ("analyst", self.media_url(self.attachment), status.HTTP_404_NOT_FOUND),
+            ("netadmin", own, status.HTTP_200_OK),
+            ("netadmin", other, status.HTTP_404_NOT_FOUND),
+            ("outsider", own, status.HTTP_404_NOT_FOUND),
+        ]:
+            with self.subTest(username=username, name=name):
+                client = APIClient()
+                self.assertTrue(client.login(username=username, password=username))
+                response = client.get(name)
+                self.assertEqual(response.status_code, expected)
+                client.logout()
+                response = client.get(name)
+                self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    # Asking too often
+
+    # DRF reads the rates once, when it is imported: the table it kept is
+    # what has to be patched
+    @patch.dict(
+        "rest_framework.throttling.SimpleRateThrottle.THROTTLE_RATES",
+        {"media": "3/min"},
+    )
+    def test_asking_too_often_is_refused(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        own = self.media_url(self.own_evidence.file.name)
+        signed = (
+            f"{own}?{media.SIGNATURE_PARAM}={media.sign(self.own_evidence.file.name)}"
+        )
+        # without credentials the count is by address, whatever is asked for:
+        # a signed link, a file that is not there, the logo
+        for url in [signed, own, self.media_url(self.logo)]:
+            response = self.client.get(url)
+            self.assertNotEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        for url in [signed, own, self.media_url(self.logo)]:
+            with self.subTest(url=url):
+                response = self.client.get(url)
+                self.assertEqual(
+                    response.status_code, status.HTTP_429_TOO_MANY_REQUESTS
+                )
+                self.assertIn("Retry-After", response)
+        # another address has a count of its own
+        response = self.client.get(signed, REMOTE_ADDR="10.9.9.9")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        # and so has a user, counted by account
+        client = self.client_for("analyst")
+        for _ in range(3):
+            self.assertEqual(client.get(own).status_code, status.HTTP_200_OK)
+        response = client.get(own)
+        self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
     def test_the_evidence_of_an_announcement_follows_its_network(self):
         own_network = Network.objects.get(cidr="10.10.0.0/16")
         other_network = Network.objects.create(cidr="192.168.0.0/16")
@@ -335,21 +510,43 @@ class MediaTestCase(APITestCase):
 
     # Behind nginx
 
-    def test_an_anonymous_client_is_counted_by_the_address_the_proxy_appended(self):
-        # The throttle of the signed links counts by address: behind the nginx
-        # of the stack the client is the last address of X-Forwarded-For, so a
-        # client cannot pick a bucket of its own by sending the header
-        from rest_framework.test import APIRequestFactory
-        from rest_framework.throttling import ScopedRateThrottle
+    def ident(self, num_proxies, forwarded=None):
+        extra = {"REMOTE_ADDR": "172.18.0.2"}
+        if forwarded:
+            extra["HTTP_X_FORWARDED_FOR"] = forwarded
+        request = APIRequestFactory().get("/api/media/x", **extra)
+        rest_framework = {**settings.REST_FRAMEWORK, "NUM_PROXIES": num_proxies}
+        with override_settings(REST_FRAMEWORK=rest_framework):
+            return ScopedRateThrottle().get_ident(request)
 
-        request = APIRequestFactory().get(
-            "/api/media/x",
-            HTTP_X_FORWARDED_FOR="1.2.3.4, 10.0.0.9",
-            REMOTE_ADDR="172.18.0.2",
-        )
-        self.assertEqual(ScopedRateThrottle().get_ident(request), "10.0.0.9")
-        bare = APIRequestFactory().get("/api/media/x", REMOTE_ADDR="172.18.0.2")
-        self.assertEqual(ScopedRateThrottle().get_ident(bare), "172.18.0.2")
+    def test_an_anonymous_client_is_counted_by_the_address_the_proxy_appended(self):
+        # The limits of the requests without credentials count by address:
+        # the one that many proxies from the end of X-Forwarded-For, which is
+        # the part of the header the client does not write
+        forged = "6.6.6.6, 1.2.3.4, 10.0.0.9"
+        # one proxy, the nginx of the stack: the address it appended
+        self.assertEqual(self.ident(1, forged), "10.0.0.9")
+        # another proxy in front of it: the address that one appended
+        self.assertEqual(self.ident(2, forged), "1.2.3.4")
+        # no proxy: the header is whatever the client sent, and is ignored
+        self.assertEqual(self.ident(0, forged), "172.18.0.2")
+        # no header: the address of the connection, whatever the setting
+        for num_proxies in [0, 1, 2]:
+            self.assertEqual(self.ident(num_proxies), "172.18.0.2")
+
+    def test_the_stack_counts_one_proxy_unless_told_otherwise(self):
+        for value, expected in [(None, 1), ("", 1), (" ", 1), ("0", 0), ("2", 2)]:
+            with self.subTest(value=value):
+                env = {} if value is None else {"NGEN_NUM_PROXIES": value}
+                with patch.dict(os.environ, env):
+                    if value is None:
+                        os.environ.pop("NGEN_NUM_PROXIES", None)
+                    self.assertEqual(_num_proxies(), expected)
+        for value in ["-1", "one", "1.5", "1,2"]:
+            with self.subTest(value=value):
+                with patch.dict(os.environ, {"NGEN_NUM_PROXIES": value}):
+                    with self.assertRaises(ImproperlyConfigured):
+                        _num_proxies()
 
     @override_settings(MEDIA_X_ACCEL_REDIRECT=True)
     def test_nginx_sends_the_file_when_asked_to(self):
@@ -365,6 +562,7 @@ class MediaTestCase(APITestCase):
             response["Content-Disposition"], 'attachment; filename="own.html"'
         )
         self.assertEqual(response.content, b"")
+        self.assertEqual(response["Content-Security-Policy"], PRIVATE_CSP)
         # the public file is still sent by the application
         response = self.client.get(self.media_url(self.logo))
         self.assertNotIn("X-Accel-Redirect", response)
