@@ -352,6 +352,8 @@ Asimismo, se pueden definir roles dentro del sistema, NGEN incluye por defecto l
 - Administrador de red (Network Admin), al ingresar al sistema un usuario con este rol tiene otras vistas: evento, caso, entidades, redes y contactos. Estas vistas solo mostrarán su información propia, es decir, aquella que esté relacionada con los contactos que estén vinculados con su usuario.  
 - Generador de eventos (Event Publisher), un usuario con este rol es aquel que puede publicar eventos, es el único permiso que posee. Su uso es adecuado para los bots.
 
+De los roles incluidos, solo el Administrador gestiona usuarios y grupos (crearlos, editarlos, borrarlos y cambiarle la contraseña a otro usuario). Los demás roles pueden consultarlos, y cada usuario edita su propio perfil y cambia su propia contraseña.
+
 
 #### 3.1.11. Configuración  
 
