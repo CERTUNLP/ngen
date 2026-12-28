@@ -39,9 +39,10 @@ from ngen.models import (
 # What the "Network Admin" group of the shipped fixture grants here: reading
 # what belongs to the networks of the user, the dashboard, the catalogs the
 # lists need, the taxonomies, and marking an event of theirs as solved. The
-# role is not a read only one: it acts on what is theirs (marking events as
-# solved, their own profile), and other changes add permissions of their own
-# to the group, so the tests ask for these and not for these alone.
+# role is not a read only one: it acts on what is theirs, here by marking
+# events as solved, and other changes add permissions of their own to the
+# group (editing their own profile), so the tests ask for these and not for
+# these alone.
 NETWORK_ADMIN_PERMISSIONS = {
     "view_event_network_admin",
     "view_case_network_admin",
@@ -230,9 +231,20 @@ class NetworkAdminTestCase(APITestCase):
         self.assertEqual(codenames & mistaken, set())
         self.assertEqual(codenames & NOT_SHIPPED_TO_NETWORK_ADMIN, set())
         # nor the permissions of the analysts over the same models
-        for model in ("event", "case", "evidence", "network", "contact", "user"):
+        for model in (
+            "event",
+            "case",
+            "evidence",
+            "network",
+            "networkentity",
+            "contact",
+            "user",
+        ):
             for action in ("view", "add", "change", "delete"):
                 self.assertNotIn(f"{action}_{model}", codenames)
+        # the taxonomies are theirs to list, not to write
+        for action in ("add", "change", "delete"):
+            self.assertNotIn(f"{action}_taxonomy", codenames)
 
     def test_syncgroups_prune_repairs_an_installation_with_the_old_group(self):
         """
@@ -952,7 +964,11 @@ class NetworkAdminTestCase(APITestCase):
                     read = self.client.get(path).data
                     data = {k: v for k, v in read.items() if v is not None}
                     data["events"] = []
-                getattr(self.client, method)(path, data, format="json")
+                response = getattr(self.client, method)(path, data, format="json")
+                # accepted, and the event stays where it was
+                self.assertEqual(
+                    response.status_code, status.HTTP_200_OK, response.data
+                )
                 self.assertEqual(events_of_the_case(), linked)
         event.refresh_from_db()
         self.assertEqual(event.case_id, self.mixed_case.id)
@@ -1078,7 +1094,7 @@ class NetworkAdminTestCase(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(self.mixed_case.events.count(), 2)
 
-    def test_cannot_change_anything_through_the_network_admin_endpoints(self):
+    def test_the_group_is_not_shipped_with_writing_on_what_they_read(self):
         event = self.own_events[0]
         attempts = [
             ("post", "event/", {"address_value": "10.10.9.9"}),
@@ -1123,6 +1139,11 @@ class NetworkAdminTestCase(APITestCase):
             ("get", "/api/groups/"),
             ("get", "/api/permission/"),
             ("get", "/api/edge/"),
+            # what a taxonomy links to: its audit log, reports, playbooks, group
+            ("get", "/api/audit/"),
+            ("get", "/api/report/"),
+            ("get", "/api/playbook/"),
+            ("get", "/api/taxonomygroup/"),
             ("patch", f"/api/taxonomy/{taxonomy.id}/"),
             ("delete", f"/api/taxonomy/{taxonomy.id}/"),
             ("post", "/api/edge/"),
@@ -1133,7 +1154,7 @@ class NetworkAdminTestCase(APITestCase):
                 response = getattr(self.client, method)(path, {}, format="json")
                 self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
-    # The one thing they may do
+    # What they may do
 
     def test_the_inherited_actions_are_refused(self):
         event = self.own_events[0]
