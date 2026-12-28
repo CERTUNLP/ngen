@@ -8,8 +8,6 @@ class EmailMessageListSerializer(serializers.ModelSerializer):
     # Whether last_error is set, independently of the send status: inbound
     # processing errors (e.g. a lost attachment) live on SENT messages.
     has_error = serializers.SerializerMethodField()
-    # Received instead of sent by ngen: it can be read, never sent again
-    is_inbound = serializers.SerializerMethodField()
 
     class Meta:
         model = models.EmailMessage
@@ -42,9 +40,6 @@ class EmailMessageListSerializer(serializers.ModelSerializer):
         # received and how it went. Nothing in it is written through the api,
         # the queue actions are what moves it
         read_only_fields = fields
-
-    def get_is_inbound(self, obj):
-        return obj.is_inbound
 
     def get_has_error(self, obj):
         return bool(obj.last_error)

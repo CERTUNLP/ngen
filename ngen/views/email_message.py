@@ -120,18 +120,12 @@ class EmailMessageViewSet(viewsets.ReadOnlyModelViewSet):
         permission_classes=[ActionPermission],
     )
     def send_all_pending(self, request):
+        # a received message is never pending, and would not be sent if it were
         pending = models.EmailMessage.objects.filter(
-            status=models.EmailMessage.Status.PENDING
+            status=models.EmailMessage.Status.PENDING, is_inbound=False
         )
-        # a received message is never pending, but it would not be sent
-        ids = [
-            message.id
-            for message in pending.only("id", "senders")
-            if not message.is_inbound
-        ]
-        models.EmailMessage.objects.filter(id__in=ids).update(
-            status=models.EmailMessage.Status.SENDING
-        )
+        ids = list(pending.values_list("id", flat=True))
+        pending.update(status=models.EmailMessage.Status.SENDING)
         for email_id in ids:
             async_send_email.delay(email_id)
         logger.info(

@@ -26,13 +26,14 @@ from django.core.management import call_command
 from django.test import RequestFactory, TestCase
 from rest_framework.test import APIClient, APITestCase
 
+from ngen.mailer.email_client import EmailClient
+from ngen.mailer.email_handler import EmailHandler
 from ngen.models import EmailMessage, User
 from ngen.permissions import ActionPermission
 
 FIXTURES = ["tests/priority.json", "tests/user.json"]
 
-# The address ngen sends from: a message is outbound when it is among its
-# senders
+# The address ngen sends from
 OWN_ADDRESS = "ngen@ngen.test"
 
 # Every permission there is on an email message: the ones of the model and
@@ -114,8 +115,9 @@ def make_email(**kwargs):
 
 def make_received_email(**kwargs):
     """
-    A message as retrieve_emails stores it: from somebody else, already sent
+    A message as retrieve_emails stores it: marked as received, already sent
     """
+    kwargs.setdefault("is_inbound", True)
     kwargs.setdefault("status", "sent")
     kwargs.setdefault("senders", [{"name": "Victim", "email": "victim@other.test"}])
     kwargs.setdefault("recipients", [{"name": "ngen", "email": OWN_ADDRESS}])
@@ -142,7 +144,6 @@ def call_action(client, action):
     return response.status_code, delay.called
 
 
-@override_config(EMAIL_SENDER=OWN_ADDRESS)
 class TestEmailActionsPermissions(APITestCase):
     fixtures = FIXTURES
 
@@ -267,19 +268,55 @@ class TestEmailActionsPermissions(APITestCase):
         received.refresh_from_db()
         self.assertEqual(received.status, "pending")
 
-    def test_a_message_is_inbound_unless_ngen_is_among_its_senders(self):
-        self.assertFalse(make_email().is_inbound)
-        self.assertFalse(
-            make_email(senders=[{"name": "N", "email": " NGEN@ngen.test "}]).is_inbound
+    def test_a_reply_written_from_the_address_of_ngen_is_still_received(self):
+        # somebody of the team answering by hand from the shared mailbox
+        client = client_for(user_with("sender", "send_emailmessage"))
+        reply = make_received_email(senders=[{"name": "ngen", "email": OWN_ADDRESS}])
+        with patch("ngen.views.email_message.async_send_email.delay") as delay:
+            response = client.post(f"/api/emailmessage/{reply.pk}/resend/")
+        self.assertEqual(response.status_code, 400, response.data)
+        delay.assert_not_called()
+
+    @override_config(
+        EMAIL_HOST="ngen-mail", EMAIL_SENDER=OWN_ADDRESS, EMAIL_USERNAME="ngen"
+    )
+    def test_what_ngen_writes_is_not_received_and_neither_are_its_copies(self):
+        client = client_for(user_with("sender", "send_emailmessage"))
+        with patch("ngen.mailer.email_handler.async_send_email.delay"):
+            written = EmailHandler().send_email(
+                recipients=[{"name": "to", "email": "to@other.test"}],
+                subject="Hi",
+                body="There",
+            )
+        self.assertFalse(written.is_inbound)
+        EmailMessage.objects.filter(pk=written.pk).update(status="sent")
+        with patch("ngen.views.email_message.async_send_email.delay") as delay:
+            response = client.post(f"/api/emailmessage/{written.pk}/resend/")
+            self.assertEqual(response.status_code, 201, response.data)
+            copy = EmailMessage.objects.get(pk=response.data["id"])
+            self.assertFalse(copy.is_inbound)
+            # and the copy can be sent again once it is out
+            EmailMessage.objects.filter(pk=copy.pk).update(status="sent")
+            response = client.post(f"/api/emailmessage/{copy.pk}/resend/")
+            self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(delay.call_count, 2)
+
+    def test_what_ngen_fetches_is_marked_as_received(self):
+        client = EmailClient.__new__(EmailClient)  # without connecting
+        fetched = SimpleNamespace(
+            message_id="<in@other.test>",
+            subject="Re: Case",
+            parsed_date=None,
+            # even when it claims to come from the address of ngen
+            sent_from=[{"name": "ngen", "email": OWN_ADDRESS}],
+            sent_to=[{"name": "ngen", "email": OWN_ADDRESS}],
+            body={"plain": ["hello"], "html": []},
+            attachments=[],
+            raw_email="Message-ID: <in@other.test>\r\nSubject: Re: Case\r\n\r\nhello",
         )
-        self.assertTrue(make_received_email().is_inbound)
-        for senders in ([], None, [{}], [{"email": None}], ["ngen@ngen.test"]):
-            with self.subTest(senders=senders):
-                self.assertTrue(EmailMessage(senders=senders).is_inbound)
-        # with no address configured nothing can be told apart: nothing is sent
-        for unset in (None, "", "  "):
-            with self.subTest(unset=unset), override_config(EMAIL_SENDER=unset):
-                self.assertTrue(make_email().is_inbound)
+        self.assertTrue(client.map_email(fetched).is_inbound)
+        unreadable = client.build_error_message(fetched, ValueError("boom"))
+        self.assertTrue(unreadable.is_inbound)
 
     def test_the_api_tells_received_messages_apart(self):
         client = client_for(user_with("reader", "view_emailmessage"))
@@ -367,7 +404,6 @@ class TestEmailActionsPermissions(APITestCase):
         self.assertEqual(worker.get("/api/emailmessage/").status_code, 403)
 
 
-@override_config(EMAIL_SENDER=OWN_ADDRESS)
 class TestShippedGroupsOnTheQueue(APITestCase):
     """
     What each group of ngen/fixtures/group.json may do to the queue:
@@ -593,6 +629,63 @@ class TestQueuePermissionsMigrations(TestCase):
         self.assertEqual(user.user_permissions.count(), 1 + len(QUEUE_PERMISSIONS))
         for codename in QUEUE_PERMISSIONS:
             self.assertEqual(Permission.objects.filter(codename=codename).count(), 1)
+
+
+class TestReceivedMessagesMigration(TestCase):
+    """
+    0047 tells the messages already stored apart by their senders: the ones
+    without the address of ngen among them were received.
+    """
+
+    fixtures = FIXTURES
+
+    @staticmethod
+    def migrate():
+        migration = import_module("ngen.migrations.0047_emailmessage_is_inbound")
+        migration.mark_received_messages(apps, None)
+
+    def stored(self, senders):
+        # as every message was before the field existed
+        return make_email(senders=senders, status="sent", is_inbound=False)
+
+    def is_inbound(self, message):
+        message.refresh_from_db()
+        return message.is_inbound
+
+    @override_config(EMAIL_SENDER=OWN_ADDRESS)
+    def test_the_messages_ngen_did_not_send_are_marked(self):
+        own = self.stored([{"name": "ngen", "email": OWN_ADDRESS}])
+        shouting = self.stored([{"name": "ngen", "email": " NGEN@ngen.test "}])
+        received = self.stored([{"name": "Victim", "email": "victim@other.test"}])
+        odd = [self.stored(senders) for senders in ([], [{}], ["ngen@ngen.test"])]
+        modified = received.modified
+        self.migrate()
+        self.assertFalse(self.is_inbound(own))
+        self.assertFalse(self.is_inbound(shouting))
+        self.assertTrue(self.is_inbound(received))
+        for message in odd:
+            self.assertTrue(self.is_inbound(message))
+        # marking it is not editing it
+        self.assertEqual(received.modified, modified)
+
+    def test_without_an_address_nothing_is_marked(self):
+        for unset in ("", "  "):
+            with self.subTest(unset=unset), override_config(EMAIL_SENDER=unset):
+                received = self.stored([{"name": "V", "email": "victim@other.test"}])
+                self.migrate()
+                self.assertFalse(self.is_inbound(received))
+
+    @override_config(EMAIL_SENDER=OWN_ADDRESS)
+    def test_more_messages_than_a_batch(self):
+        migration = import_module("ngen.migrations.0047_emailmessage_is_inbound")
+        received = [
+            self.stored([{"name": "V", "email": "victim@other.test"}]) for _ in range(5)
+        ]
+        own = self.stored([{"name": "ngen", "email": OWN_ADDRESS}])
+        with patch.object(migration, "BATCH", 2):
+            self.migrate()
+        self.assertTrue(all(self.is_inbound(message) for message in received))
+        self.assertFalse(self.is_inbound(own))
 
 
 class TestActionPermissionWithSeveralPermissions(TestCase):

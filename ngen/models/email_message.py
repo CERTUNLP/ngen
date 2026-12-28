@@ -6,7 +6,6 @@ import hashlib
 import re
 from os import path
 from email.utils import make_msgid
-from constance import config
 from django.contrib.postgres.indexes import HashIndex
 from django.db import models
 from ngen.models.common.mixins import AuditModelMixin
@@ -66,6 +65,14 @@ class EmailMessage(AuditModelMixin):
         default=0,
         help_text="Number of Celery retry attempts for this email",
     )
+    is_inbound = models.BooleanField(
+        default=False,
+        editable=False,
+        help_text=(
+            "True for a message ngen received (a reply, a bounce) instead of "
+            "writing it. Set when it is fetched; such a message is never sent."
+        ),
+    )
 
     class Meta:
         db_table = "email_message"
@@ -76,25 +83,6 @@ class EmailMessage(AuditModelMixin):
             # btree, has no per-row size limit for the 998-char column.
             HashIndex(fields=["message_id"], name="email_message_msgid_hash"),
         ]
-
-    @property
-    def is_inbound(self):
-        """
-        Whether ngen received this message instead of writing it. Every
-        message ngen writes goes out from EMAIL_SENDER, and the copies made to
-        resend or retry one keep its senders, so a message is taken as
-        outbound only when that address is among its senders. In doubt (no
-        senders, no address configured, an address that was changed since)
-        it is taken as inbound, which is the side that cannot be sent.
-        """
-        own = (config.EMAIL_SENDER or "").strip().lower()
-        if not own:
-            return True
-        return not any(
-            isinstance(sender, dict)
-            and str(sender.get("email") or "").strip().lower() == own
-            for sender in self.senders or []
-        )
 
     @classmethod
     def generate_message_id(cls, domain: str):

@@ -92,6 +92,7 @@ def _store_inbound_emails(messages):
             ),
             status=EmailMessage.Status.SENT,
             last_error=str(error).replace("\x00", "�")[:2000],
+            is_inbound=True,
         )
         try:
             with transaction.atomic():

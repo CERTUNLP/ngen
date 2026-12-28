@@ -111,6 +111,7 @@ class EmailClient:
             body=body,
             body_html=body_html,
             status=EmailMessage.Status.SENT,
+            is_inbound=True,
         )
 
         # Defer attachment persistence until *after* de-duplication (see
@@ -290,6 +291,7 @@ class EmailClient:
             ),
             status=EmailMessage.Status.SENT,
             last_error=self._clean(str(error))[:2000],
+            is_inbound=True,
         )
 
     def map_emails(self, emails: list) -> List[EmailMessage]:
