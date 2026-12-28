@@ -20,6 +20,15 @@ from ngen.models import EmailMessage
 AUTO_SEND_LINES = re.compile(r"^[\s#-]*EMAIL_AUTO_SEND\s*[=:]\s*(.*)$", re.MULTILINE)
 
 
+def setting_of(value):
+    """
+    What a line of an example sets: without the comment after it and the
+    quotes around it, and empty when it is left to the environment (${...})
+    """
+    value = value.split(" #")[0].strip().strip("\"'").lower()
+    return "" if value.startswith("${") else value
+
+
 class TestAutoSendDefault(SimpleTestCase):
     @skipIf("EMAIL_AUTO_SEND" in os.environ, "EMAIL_AUTO_SEND is set here")
     def test_a_new_installation_sends_by_itself(self):
@@ -38,8 +47,7 @@ class TestAutoSendDefault(SimpleTestCase):
             with open(path, encoding="utf-8") as example:
                 for value in AUTO_SEND_LINES.findall(example.read()):
                     with self.subTest(path=path):
-                        value = value.strip().strip("\"'").lower()
-                        self.assertIn(value, settings.VALUES_TRUE)
+                        self.assertIn(setting_of(value), ("", *settings.VALUES_TRUE))
 
     def test_the_lines_that_would_hold_the_queue_are_seen(self):
         for line in (
@@ -47,10 +55,21 @@ class TestAutoSendDefault(SimpleTestCase):
             "# EMAIL_AUTO_SEND=false",
             "      - EMAIL_AUTO_SEND=false",
             '      EMAIL_AUTO_SEND: "false"',
+            "EMAIL_AUTO_SEND=false  # held",
         ):
             with self.subTest(line=line):
                 found = AUTO_SEND_LINES.findall(f"OTHER=1\n{line}\nMORE=2\n")
-                self.assertEqual([v.strip().strip("\"'") for v in found], ["false"])
+                self.assertEqual([setting_of(value) for value in found], ["false"])
+
+    def test_the_lines_that_leave_it_on_or_to_the_environment_pass(self):
+        for line, read in (
+            ("EMAIL_AUTO_SEND=true", "true"),
+            ('      EMAIL_AUTO_SEND: "true"  # sends by itself', "true"),
+            ("      - EMAIL_AUTO_SEND=${EMAIL_AUTO_SEND:-true}", ""),
+        ):
+            with self.subTest(line=line):
+                (value,) = AUTO_SEND_LINES.findall(line)
+                self.assertEqual(setting_of(value), read)
 
 
 @override_config(
