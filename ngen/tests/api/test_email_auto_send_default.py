@@ -10,7 +10,6 @@ import re
 from unittest import skipIf
 from unittest.mock import patch
 
-from constance import config
 from constance.test import override_config
 from django.conf import settings
 from django.test import SimpleTestCase, TestCase
@@ -18,7 +17,7 @@ from django.test import SimpleTestCase, TestCase
 from ngen.mailer.email_handler import EmailHandler
 from ngen.models import EmailMessage
 
-AUTO_SEND_LINES = re.compile(r"^\s*#?\s*EMAIL_AUTO_SEND\s*=\s*(.*)$", re.MULTILINE)
+AUTO_SEND_LINES = re.compile(r"^[\s#-]*EMAIL_AUTO_SEND\s*[=:]\s*(.*)$", re.MULTILINE)
 
 
 class TestAutoSendDefault(SimpleTestCase):
@@ -29,16 +28,29 @@ class TestAutoSendDefault(SimpleTestCase):
         self.assertIs(kind, bool)
 
     def test_the_example_configuration_does_not_hold_the_queue(self):
+        # nothing names the setting today; if a file ever does, it is with on
         root = os.path.join(settings.BASE_DIR, "docker")
         examples = glob.glob(os.path.join(root, ".env", "*.example"))
         examples += glob.glob(os.path.join(root, "*.yml"))
-        self.assertTrue(examples)
+        if not examples:
+            self.skipTest("the example configuration is not shipped here")
         for path in examples:
             with open(path, encoding="utf-8") as example:
                 for value in AUTO_SEND_LINES.findall(example.read()):
                     with self.subTest(path=path):
                         value = value.strip().strip("\"'").lower()
                         self.assertIn(value, settings.VALUES_TRUE)
+
+    def test_the_lines_that_would_hold_the_queue_are_seen(self):
+        for line in (
+            "EMAIL_AUTO_SEND=false",
+            "# EMAIL_AUTO_SEND=false",
+            "      - EMAIL_AUTO_SEND=false",
+            '      EMAIL_AUTO_SEND: "false"',
+        ):
+            with self.subTest(line=line):
+                found = AUTO_SEND_LINES.findall(f"OTHER=1\n{line}\nMORE=2\n")
+                self.assertEqual([v.strip().strip("\"'") for v in found], ["false"])
 
 
 @override_config(
@@ -60,10 +72,11 @@ class TestAutoSendBehaviour(TestCase):
 
     @skipIf("EMAIL_AUTO_SEND" in os.environ, "EMAIL_AUTO_SEND is set here")
     def test_a_message_is_handed_over_without_anybody_releasing_it(self):
-        # nothing overrides the setting here: this is what an installation
-        # that never touched it does
-        self.assertIs(config.EMAIL_AUTO_SEND, True)
-        message, delay = self.send()
+        # the default of the settings, not what somebody may have switched in
+        # the store these tests share with a development instance
+        default = settings.CONSTANCE_CONFIG["EMAIL_AUTO_SEND"][0]
+        with override_config(EMAIL_AUTO_SEND=default):
+            message, delay = self.send()
         self.assertEqual(message.status, EmailMessage.Status.SENDING)
         delay.assert_called_once_with(message.pk)
 
