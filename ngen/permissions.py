@@ -51,6 +51,10 @@ class CustomApiViewPermission(BasePermission):
     Permissions must be defined in the database and can be added through
     ngen.models.common.permission.CustomPermissionSupport.
 
+    Fails closed: an anonymous user is refused, and so is every request to a
+    view that forgot to declare required_permissions, so that a missing
+    attribute cannot silently open an endpoint.
+
     Example:
     class MyView(APIView):
         permission_classes = [CustomApiViewPermission]
@@ -58,25 +62,29 @@ class CustomApiViewPermission(BasePermission):
     """
 
     def has_permission(self, request, view):
-        required_permissions = getattr(view, "required_permissions", [])
+        if not request.user or not request.user.is_authenticated:
+            return False
 
-        for perm in required_permissions:
-            if not request.user.has_perm(perm):
-                return False
+        required_permissions = getattr(view, "required_permissions", None)
+        if required_permissions is None:
+            return False
 
-        return True
+        return all(request.user.has_perm(perm) for perm in required_permissions)
 
 
 class CustomMethodApiViewPermission(BasePermission):
     """
-    Verify a list of custom permissions.
+    Verify a list of custom permissions, per HTTP method.
 
     To use it, add a required_permissions attribute to the view class.
 
     Permissions must be defined in the database and can be added through
     ngen.models.common.permission.CustomPermissionSupport.
 
-    Returns True if method is not defined in required_permissions.
+    Fails closed: an anonymous user is refused, and so is a method that is not
+    listed in required_permissions. OPTIONS is the only exception, since it
+    carries no data and the browsable api needs it (a CORS preflight never
+    gets here: the middleware answers it before any view).
 
     Example:
     class MyView(APIView):
@@ -84,41 +92,54 @@ class CustomMethodApiViewPermission(BasePermission):
         required_permissions = {
             'GET': ['ngen.permission_name'],
             'HEAD': ['ngen.permission_name'],
-            # 'OPTIONS': ['ngen.permission_name'], # If is not defined, it will return True
             'POST': ['ngen.permission_name'],
             'PUT': ['ngen.permission_name'],
             'PATCH': ['ngen.permission_name'],
-            'DELETE': ['not_allowed'], # If permission is not defined, it will return False
+            # 'DELETE' not listed: the method is refused
         }
 
     """
 
     def has_permission(self, request, view):
-        required_permissions = getattr(view, "required_permissions", {})
-        method = request.method
+        if not request.user or not request.user.is_authenticated:
+            return False
 
-        for perm in required_permissions.get(method, []):
-            if not request.user.has_perm(perm):
-                return False
+        if request.method == "OPTIONS":
+            return True
 
-        return True
+        required_permissions = getattr(view, "required_permissions", None)
+        if required_permissions is None or request.method not in required_permissions:
+            return False
+
+        return all(
+            request.user.has_perm(perm) for perm in required_permissions[request.method]
+        )
 
 
 class ActionPermission(BasePermission):
     """
-    Generic permission that checks if the user has the permission specified in the action.
+    Checks the permission that the view maps to the current action in its
+    action_permissions attribute (keyed by action name, not by http method).
+
+    Fails closed: an anonymous user is refused, and so is an action that has
+    no entry, since the class usually replaces the model permissions of the
+    viewset on the action that declares it. OPTIONS is the only exception,
+    as in CustomMethodApiViewPermission: it carries no data and the
+    browsable api needs it.
     """
 
     def has_permission(self, request, view):
-        # Obtains the required permission from action_permissions attribute of the
-        # view, which is keyed by action name and not by http method
+        if not request.user or not request.user.is_authenticated:
+            return False
+
+        if request.method == "OPTIONS":
+            return True
+
         required_permission = getattr(view, "action_permissions", {}).get(
             getattr(view, "action", None)
         )
 
-        # If there is no permission defined, allow access
         if not required_permission:
-            return True
+            return False
 
-        # Check if the user has the required permission
         return request.user.has_perm(required_permission)

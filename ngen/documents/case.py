@@ -27,6 +27,7 @@ from django_elasticsearch_dsl_drf.viewsets import DocumentViewSet
 from elasticsearch_dsl import analyzer
 
 from ngen.models import Case
+from ngen.permissions import CustomApiViewPermission
 
 INDEX = Index("case")
 
@@ -96,20 +97,6 @@ class CaseDocument(Document):
                 },
             ),
         }
-    )
-
-    comments = fields.ListField(
-        fields.ObjectField(
-            properties={
-                "content": StringField(
-                    analyzer=html_strip,
-                    fields={
-                        "raw": KeywordField(),
-                        "suggest": fields.CompletionField(),
-                    },
-                )
-            }
-        )
     )
 
     merged = fields.BooleanField()
@@ -274,7 +261,6 @@ class CaseDocumentSerializer(DocumentSerializer):
             "assigned",
             "state",
             "priority",
-            "comments",
             "merged",
             "mergeable",
             "blocked",
@@ -289,6 +275,9 @@ class CaseDocumentSerializer(DocumentSerializer):
 class CaseDocumentViewSet(DocumentViewSet):
     document = CaseDocument
     serializer_class = CaseDocumentSerializer
+    # The index holds every case: searching it is reading cases
+    permission_classes = [CustomApiViewPermission]
+    required_permissions = ["ngen.view_case"]
     lookup_field = "id"
     filter_backends = [
         FilteringFilterBackend,
@@ -309,7 +298,6 @@ class CaseDocumentViewSet(DocumentViewSet):
         "assigned.first_name",
         "assigned.last_name",
         "assigned.email",
-        "comments.content",
         "evidence.filename",
         "artifacts.type",
         "artifacts.value",

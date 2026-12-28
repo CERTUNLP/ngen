@@ -603,24 +603,9 @@ const routes = [
     element: lazy(() => import("./views/event/ListEvent")),
     routeParams: { asNetworkAdmin: true, basePath: "/networkadmin" }
   },
-  {
-    exact: "true",
-    path: "/networkadmin/events/create",
-    layout: AdminLayout,
-    guard: PermissionGuard,
-    permissions: ["add_event_network_admin"],
-    element: lazy(() => import("./views/event/CreateEvent")),
-    routeParams: { asNetworkAdmin: true, basePath: "/networkadmin" }
-  },
-  {
-    exact: "true",
-    path: "/networkadmin/events/edit/:id",
-    layout: AdminLayout,
-    guard: PermissionGuard,
-    permissions: ["change_event_network_admin"],
-    element: lazy(() => import("./views/event/EditEvent")),
-    routeParams: { asNetworkAdmin: true, basePath: "/networkadmin" }
-  },
+  // A network admin reads their events: there is no route to the form that
+  // creates or edits one, so the buttons that would lead there are not
+  // rendered either
   {
     exact: "true",
     path: "/networkadmin/events/view/:id",

@@ -17,7 +17,6 @@ const CreateEvent = ({ routeParams }) => {
     children: [],
     todos: [],
     artifacts: [],
-    comments: null, // verificar aca si escribo y borro todo, se envia "" lo mismo para notes
     address_value: "", //requerido
     date: "", //requerido
     notes: "",
@@ -174,7 +173,6 @@ const CreateEvent = ({ routeParams }) => {
     formDataEvent.append("taxonomy", body.taxonomy);
     formDataEvent.append("feed", body.feed);
     formDataEvent.append("todos", body.todos);
-    formDataEvent.append("comments", body.comments);
     formDataEvent.append("notes", body.notes);
     formDataEvent.append("parent", body.parent);
     formDataEvent.append("reporter", body.reporter);

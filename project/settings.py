@@ -71,7 +71,6 @@ INSTALLED_APPS = [
     "debug_toolbar",
     "auditlog",
     "colorfield",
-    "comment",
     "drf_spectacular",
     "generic_relations",
     # django_elasticsearch_dsl added later
@@ -144,16 +143,14 @@ AUTH_PASSWORD_VALIDATORS = [
 ]
 
 REST_FRAMEWORK = {
-    # Use Django's standard `django.contrib.auth` permissions,
-    # or allow read-only access for unauthenticated users.
     "DEFAULT_RENDERER_CLASSES": [
         "rest_framework.renderers.JSONRenderer",
         "rest_framework.renderers.BrowsableAPIRenderer",
         "rest_framework.renderers.AdminRenderer",
     ],
-    "DEFAULT_PERMISSION_CLASSES": [
-        "rest_framework.permissions.DjangoModelPermissionsOrAnonReadOnly"
-    ],
+    # Fail closed: a view that declares nothing is only for logged in users.
+    # Anything open on purpose (health, login, public settings) says so itself
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
     "DEFAULT_PAGINATION_CLASS": "ngen.pagination.CustomPagination",
     # 'DEFAULT_FILTER_BACKENDS': ['django_filters.rest_framework.DjangoFilterBackend']
     "DEFAULT_AUTHENTICATION_CLASSES": (
@@ -821,8 +818,6 @@ CSRF_TRUSTED_ORIGINS = [
     if v
 ]
 
-COMMENT_ALLOW_SUBSCRIPTION = True
-COMMENT_ALLOW_TRANSLATION = True
 
 ELASTIC_ENABLED = os.environ.get("ELASTIC_ENABLED", "false").lower() in VALUES_TRUE
 if ELASTIC_ENABLED:

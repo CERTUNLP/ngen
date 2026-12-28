@@ -100,7 +100,6 @@ const ListEvent = ({ routeParams }) => {
     assigned: null,
     attend_date: null, //imprime la hora actual +3horas
     solve_date: null,
-    comments: [], //?
     evidence: []
   };
   const [stateNames, setStateNames] = useState({});
@@ -400,7 +399,10 @@ const ListEvent = ({ routeParams }) => {
               onReload={reloadPage}
               onClearFilters={clearFilters}
             >
-              <CrudButton type="create" to={basePath + "/events/create"} name={t("ngen.event_one")} checkPermRoute />
+              {/* A network admin does not create events */}
+              {!routeParams.asNetworkAdmin && (
+                <CrudButton type="create" to={basePath + "/events/create"} name={t("ngen.event_one")} checkPermRoute />
+              )}
               <PermissionCheck optionalPermissions={["change_event", "change_event_network_admin"]}>
                 <Button
                   disabled={selectedEvent.length > 1 ? false : true}

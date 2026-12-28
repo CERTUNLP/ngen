@@ -14,7 +14,6 @@ Including another URLconf
     2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
 """
 
-import comment.api.views as comment_views
 from django.conf.urls.static import static
 from django.contrib import admin
 from django.urls import include, path, re_path
@@ -76,7 +75,6 @@ router.register(r"constance", views.ConstanceViewSet, basename="constance")
 router.register(
     r"stringidentifier", views.StringIdentifierViewSet, basename="stringidentifier"
 )
-# router.register(r"comments", views.CommentViewSet)
 router.register(r"register", views.RegisterViewSet, basename="register")
 router.register(r"groups", views.GroupViewSet, basename="group")
 router.register(r"permission", views.PermissionViewSet, basename="permission")
@@ -172,17 +170,6 @@ urlpatterns = [
     #     views.ContactCheckValidationView.as_view(),
     #     name="contactcheck-validate",
     # ),
-    path("api/comment/", comment_views.CommentList.as_view(), name="comment-list"),
-    path(
-        "api/comment/create/",
-        comment_views.CommentCreate.as_view(),
-        name="comment-create",
-    ),
-    path(
-        "api/comment/<int:pk>/",
-        comment_views.CommentDetail.as_view(),
-        name="comment-detail",
-    ),
     path(
         "api/user/<int:pk>/audit/",
         views.tools.UserAuditsListView.as_view({"get": "list"}),
