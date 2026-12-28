@@ -1110,7 +1110,10 @@ class TestUserManagementIsForAdministrators(APITestCase):
         url = f"http://testserver/api/permission/{permission.pk}/"
         for name in self.OTHERS:
             client = client_for(self.users[name])
-            own = Group.objects.get(name=name)
+            before = {
+                group.name: set(group.permissions.values_list("pk", flat=True))
+                for group in Group.objects.all()
+            }
             with self.subTest(group=name):
                 # they are read, as before
                 self.assertEqual(client.get("/api/groups/").status_code, 200)
@@ -1132,11 +1135,11 @@ class TestUserManagementIsForAdministrators(APITestCase):
                     f"/api/permission/{permission.pk}/", {"name": "x"}, format="json"
                 )
                 self.assertEqual(response.status_code, 403, response.data)
-                self.assertEqual(Group.objects.count(), 4)
-                self.assertEqual(
-                    own.permissions.count(),
-                    Group.objects.get(name=name).permissions.count(),
-                )
+                after = {
+                    group.name: set(group.permissions.values_list("pk", flat=True))
+                    for group in Group.objects.all()
+                }
+                self.assertEqual(after, before)
 
     def test_an_administrator_manages_the_users_of_the_other_groups(self):
         client = client_for(self.users["Administrator"])
@@ -1314,6 +1317,21 @@ class TestUserManagementIsForAdministrators(APITestCase):
             analists = Group.objects.get(name="Analist")
             self.assertEqual(analists.permissions.count(), counts["Analist"] - 6 + 2)
             self.assertIn(kept, analists.permissions.all())
+
+    def test_the_migration_makes_the_permissions_of_the_profile_if_missing(self):
+        # as on an installation from before they existed: without them the
+        # groups would lose the edit of users with nothing in its place
+        Permission.objects.filter(codename__endswith="_userprofile").delete()
+        migration = import_module(
+            "ngen.migrations.0045_user_management_for_administrators"
+        )
+        migration.leave_user_management_to_administrators(
+            apps, SimpleNamespace(connection=connection)
+        )
+        for group in Group.objects.all():
+            with self.subTest(group=group.name):
+                held = set(group.permissions.values_list("codename", flat=True))
+                self.assertLessEqual({"view_userprofile", "change_userprofile"}, held)
 
     def test_the_migration_has_nothing_to_do_without_the_groups(self):
         Group.objects.all().delete()
