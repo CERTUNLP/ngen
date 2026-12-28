@@ -36,9 +36,12 @@ from ngen.models import (
     User,
 )
 
-# What the "Network Admin" group of the shipped fixture grants: reading what
-# belongs to the networks of the user, the dashboard, the catalogs the lists
-# need, and marking an event of theirs as solved. Nothing else.
+# What the "Network Admin" group of the shipped fixture grants here: reading
+# what belongs to the networks of the user, the dashboard, the catalogs the
+# lists need, the taxonomies, and marking an event of theirs as solved. The
+# role is not a read only one: it acts on what is theirs (marking events as
+# solved, their own profile), and other changes add permissions of their own
+# to the group, so the tests ask for these and not for these alone.
 NETWORK_ADMIN_PERMISSIONS = {
     "view_event_network_admin",
     "view_case_network_admin",
@@ -48,6 +51,7 @@ NETWORK_ADMIN_PERMISSIONS = {
     "view_contact_network_admin",
     "view_dashboard",
     "can_mark_event_as_solved",
+    "view_taxonomy",
     "view_minified_taxonomy",
     "view_minified_feed",
     "view_minified_tlp",
@@ -57,12 +61,19 @@ NETWORK_ADMIN_PERMISSIONS = {
     "view_minified_entity",
 }
 
+# What the group is not shipped with: the scoped permissions to write, which
+# an administrator may still grant
+NOT_SHIPPED_TO_NETWORK_ADMIN = {
+    f"{action}_{model}_network_admin"
+    for action in ("add", "change", "delete")
+    for model in ("event", "case", "evidence", "network", "networkentity", "contact")
+}
+
 NETWORK_ADMIN = "/api/networkadmin/"
 
-# The catalogs keep the link of the analysts: the interface only matches it
-# against the minified lists the group may read. The group can follow all of
-# them but the one of the taxonomy, whose endpoint does not take the minified
-# permission
+# The catalogs keep the link of the analysts, which the group can follow:
+# their endpoints take the minified permission, and the taxonomies, which say
+# what an event is about, the group may list
 CATALOGS = ("feed", "tlp", "priority", "state", "taxonomy")
 
 
@@ -207,15 +218,28 @@ class NetworkAdminTestCase(APITestCase):
 
     # The group of the fixture
 
-    def test_group_grants_only_reading_and_marking_solved(self):
+    def test_group_grants_what_is_theirs_and_nothing_of_the_other_roles(self):
         codenames = set(self.group.permissions.values_list("codename", flat=True))
-        self.assertEqual(codenames, NETWORK_ADMIN_PERMISSIONS)
+        self.assertLessEqual(NETWORK_ADMIN_PERMISSIONS, codenames)
+        # neither what it was shipped with by mistake, nor writing on the
+        # events, cases, evidence, networks, entities and contacts
+        migration = import_module(
+            "ngen.migrations.0040_network_admin_group_permissions"
+        )
+        mistaken = {codename for codename, _, _ in migration.SHIPPED_BY_MISTAKE}
+        self.assertEqual(codenames & mistaken, set())
+        self.assertEqual(codenames & NOT_SHIPPED_TO_NETWORK_ADMIN, set())
+        # nor the permissions of the analysts over the same models
+        for model in ("event", "case", "evidence", "network", "contact", "user"):
+            for action in ("view", "add", "change", "delete"):
+                self.assertNotIn(f"{action}_{model}", codenames)
 
     def test_syncgroups_prune_repairs_an_installation_with_the_old_group(self):
         """
         Installations that loaded the previous fixture have a group with the
         permissions of other roles: syncgroups --prune leaves the shipped set
         """
+        shipped = set(self.group.permissions.values_list("codename", flat=True))
         self.group.permissions.add(
             *Permission.objects.filter(
                 codename__in=["delete_event_network_admin", "change_taxonomy"]
@@ -228,7 +252,7 @@ class NetworkAdminTestCase(APITestCase):
             "syncgroups", "--group", "Network Admin", "--prune", stdout=StringIO()
         )
         codenames = set(self.group.permissions.values_list("codename", flat=True))
-        self.assertEqual(codenames, NETWORK_ADMIN_PERMISSIONS)
+        self.assertEqual(codenames, shipped)
 
     # Reading what is theirs
 
@@ -762,6 +786,13 @@ class NetworkAdminTestCase(APITestCase):
                     self.assertNotIn(field, response.data)
                 for link in api_links(response.data):
                     self.assertTrue(link.startswith(allowed), link)
+                    # and every one of them can be followed
+                    if not link.startswith(f"http://testserver{settings.MEDIA_URL}"):
+                        self.assertEqual(
+                            self.client.get(link).status_code,
+                            status.HTTP_200_OK,
+                            link,
+                        )
         for path in ["event/", "case/", "network/", "networkentity/", "contact/"]:
             with self.subTest(path=path):
                 response = self.client.get(self.url(path))
@@ -859,7 +890,72 @@ class NetworkAdminTestCase(APITestCase):
             [r["url"] for r in self.client.get(self.url("network/")).data["results"]],
         )
 
-    # Not writing, not reading the rest
+    def test_the_taxonomies_can_be_listed_and_not_changed(self):
+        # They say what an event is about
+        taxonomy = Taxonomy.objects.get(slug="copyright")
+        listed = self.client.get("/api/taxonomy/")
+        self.assertEqual(listed.status_code, status.HTTP_200_OK)
+        self.assertEqual(listed.data["count"], Taxonomy.objects.count())
+        event = self.client.get(self.url(f"event/{self.own_events[0].id}/")).data
+        detail = self.client.get(event["taxonomy"])
+        self.assertEqual(detail.status_code, status.HTTP_200_OK)
+        self.assertEqual(detail.data["slug"], taxonomy.slug)
+        for method, path, data in [
+            ("post", "/api/taxonomy/", {"name": "x", "type": "incident"}),
+            ("patch", f"/api/taxonomy/{taxonomy.id}/", {"name": "x"}),
+            ("put", f"/api/taxonomy/{taxonomy.id}/", {"name": "x"}),
+            ("delete", f"/api/taxonomy/{taxonomy.id}/", None),
+        ]:
+            with self.subTest(method=method):
+                response = getattr(self.client, method)(path, data, format="json")
+                self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        taxonomy.refresh_from_db()
+        self.assertEqual(taxonomy.slug, "copyright")
+
+    # What is not theirs to do, and the rest of the api
+
+    def test_cannot_unlink_an_event_from_a_case(self):
+        event = self.own_events[2]
+        linked = {event.id, self.other_event.id}
+
+        def events_of_the_case():
+            return set(self.mixed_case.events.values_list("id", flat=True))
+
+        def attempts():
+            # by emptying the case, by sending it without the event, and from
+            # the event itself; through their endpoints and the analysts' ones
+            for base in (NETWORK_ADMIN, "/api/"):
+                case = f"{base}case/{self.mixed_case.id}/"
+                yield "patch", case, {"events": []}
+                yield "put", case, {"name": "mixed", "events": []}
+                yield "patch", f"{base}event/{event.id}/", {"case": None}
+
+        for method, path, data in attempts():
+            with self.subTest(method=method, path=path):
+                response = getattr(self.client, method)(path, data, format="json")
+                self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+                self.assertEqual(events_of_the_case(), linked)
+
+        # Nor with the permissions to change a case and an event of theirs,
+        # should an administrator grant them: the events of a case and the
+        # case of an event are not theirs to set
+        self.user.user_permissions.add(
+            *Permission.objects.filter(
+                codename__in=["change_case_network_admin", "change_event_network_admin"]
+            )
+        )
+        for method, path, data in attempts():
+            if not path.startswith(NETWORK_ADMIN):
+                continue
+            with self.subTest(method=method, path=path, granted=True):
+                if method == "put":
+                    read = self.client.get(path).data
+                    data = {k: v for k, v in read.items() if v is not None}
+                    data["events"] = []
+                getattr(self.client, method)(path, data, format="json")
+                self.assertEqual(events_of_the_case(), linked)
+        event.refresh_from_db()
+        self.assertEqual(event.case_id, self.mixed_case.id)
 
     def test_cannot_delete_or_create_events_nor_delete_evidence(self):
         events = Event.objects.count()
@@ -938,8 +1034,8 @@ class NetworkAdminTestCase(APITestCase):
         self.assertEqual(self.own_evidence.file.name, stored)
 
     def test_an_update_keeps_the_events_and_artifacts_they_do_not_see(self):
-        # The group cannot write. Should someone be granted the permission to
-        # change, a case or an event sent back as it was read (without the
+        # The group is not shipped with the permission to change them. Should
+        # an administrator grant it, a case or an event sent back as it was read (without the
         # events of other networks, without the artifacts) must not lose them
         self.user.user_permissions.add(
             *Permission.objects.filter(
@@ -1024,7 +1120,6 @@ class NetworkAdminTestCase(APITestCase):
             ("get", "/api/minified/user/"),
             ("get", "/api/minified/case/"),
             ("get", "/api/emailmessage/"),
-            ("get", "/api/taxonomy/"),
             ("get", "/api/groups/"),
             ("get", "/api/permission/"),
             ("get", "/api/edge/"),
@@ -1384,10 +1479,11 @@ class NetworkAdminGroupMigrationTestCase(TestCase):
         # and the group the fixture loads afterwards is already as it should
         call_command("loaddata", "group", verbosity=0)
         group = Group.objects.get(name="Network Admin")
-        self.assertEqual(self.codenames(group), NETWORK_ADMIN_PERMISSIONS)
+        shipped = self.codenames(group)
+        self.assertLessEqual(NETWORK_ADMIN_PERMISSIONS, shipped)
         others = {g.name: self.codenames(g) for g in Group.objects.exclude(pk=group.pk)}
         self.migrate()
-        self.assertEqual(self.codenames(group), NETWORK_ADMIN_PERMISSIONS)
+        self.assertEqual(self.codenames(group), shipped)
         self.assertEqual(
             others,
             {g.name: self.codenames(g) for g in Group.objects.exclude(pk=group.pk)},
