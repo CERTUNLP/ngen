@@ -7,6 +7,9 @@ of them.
 
 The queue is a panel to debug ngen, for an administrator: of the shipped
 groups only Administrator holds anything on email messages.
+
+The messages are records of the mail system: the resource is read only, and
+a message ngen received is never sent, whoever asks.
 """
 
 import json
@@ -16,6 +19,7 @@ from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from constance.test import override_config
 from django.apps import apps
 from django.contrib.auth.models import Group, Permission
 from django.core.management import call_command
@@ -26,6 +30,10 @@ from ngen.models import EmailMessage, User
 from ngen.permissions import ActionPermission
 
 FIXTURES = ["tests/priority.json", "tests/user.json"]
+
+# The address ngen sends from: a message is outbound when it is among its
+# senders
+OWN_ADDRESS = "ngen@ngen.test"
 
 # Every permission there is on an email message: the ones of the model and
 # the ones of the queue
@@ -94,7 +102,7 @@ def make_email(**kwargs):
     defaults = {
         "root_message_id": message_id,
         "message_id": message_id,
-        "senders": [{"name": "t", "email": "t@ngen.test"}],
+        "senders": [{"name": "ngen", "email": OWN_ADDRESS}],
         "recipients": [{"name": "to", "email": "to@ngen.test"}],
         "subject": "Test",
         "body": "Body",
@@ -102,6 +110,16 @@ def make_email(**kwargs):
     }
     defaults.update(kwargs)
     return EmailMessage.objects.create(**defaults)
+
+
+def make_received_email(**kwargs):
+    """
+    A message as retrieve_emails stores it: from somebody else, already sent
+    """
+    kwargs.setdefault("status", "sent")
+    kwargs.setdefault("senders", [{"name": "Victim", "email": "victim@other.test"}])
+    kwargs.setdefault("recipients", [{"name": "ngen", "email": OWN_ADDRESS}])
+    return make_email(**kwargs)
 
 
 def call_action(client, action):
@@ -124,6 +142,7 @@ def call_action(client, action):
     return response.status_code, delay.called
 
 
+@override_config(EMAIL_SENDER=OWN_ADDRESS)
 class TestEmailActionsPermissions(APITestCase):
     fixtures = FIXTURES
 
@@ -165,47 +184,136 @@ class TestEmailActionsPermissions(APITestCase):
             with self.subTest(action=action):
                 self.assertEqual(call_action(client, action), (403, False))
 
-    def test_editing_a_message_does_not_move_it_along_the_queue(self):
-        # writing the status would be cancelling, or queueing again, without
-        # the permission of the action
-        client = client_for(user_with("writer", *MODEL_PERMISSIONS))
-        for status, written in (
-            ("pending", "cancelled"),
-            ("sending", "cancelled"),
-            ("sent", "pending"),
-            ("failed", "pending"),
-        ):
-            message = make_email(status=status)
-            url = f"/api/emailmessage/{message.pk}/"
-            with self.subTest(status=status, written=written):
-                response = client.patch(
-                    url, {"status": written, "subject": "Edited"}, format="json"
-                )
-                self.assertEqual(response.status_code, 200, response.data)
-                message.refresh_from_db()
-                self.assertEqual(message.subject, "Edited")
-                self.assertEqual(message.status, status)
-
-                whole = dict(client.get(url).data, status=written)
-                response = client.put(url, whole, format="json")
-                self.assertEqual(response.status_code, 200, response.data)
-                message.refresh_from_db()
-                self.assertEqual(message.status, status)
-
-    def test_a_message_queued_through_the_api_starts_as_pending(self):
-        client = client_for(user_with("writer", *MODEL_PERMISSIONS))
+    def test_nothing_writes_a_message_through_the_resource(self):
+        # not even holding every permission there is on a message
+        client = client_for(user_with("writer", *EVERY_PERMISSION))
         message = make_email()
-        whole = dict(client.get(f"/api/emailmessage/{message.pk}/").data)
-        whole.update(
-            status="sent",
-            message_id="<new@ngen.test>",
-            root_message_id="<new@ngen.test>",
-        )
+        url = f"/api/emailmessage/{message.pk}/"
+        whole = dict(client.get(url).data)
+        whole.update(subject="Edited", status="cancelled", last_error="Edited")
+        before = EmailMessage.objects.count()
         with patch("ngen.tasks.async_send_email.delay") as delay:
-            response = client.post("/api/emailmessage/", whole, format="json")
-        self.assertEqual(response.status_code, 201, response.data)
-        self.assertEqual(response.data["status"], "pending")
+            for method, target in (
+                ("post", "/api/emailmessage/"),
+                ("patch", url),
+                ("put", url),
+                ("delete", url),
+            ):
+                with self.subTest(method=method):
+                    response = getattr(client, method)(target, whole, format="json")
+                    self.assertEqual(response.status_code, 405)
         delay.assert_not_called()
+        self.assertEqual(EmailMessage.objects.count(), before)
+        message.refresh_from_db()
+        self.assertEqual(message.subject, "Test")
+        self.assertEqual(message.status, "pending")
+        self.assertIsNone(message.last_error)
+
+    def test_writing_a_message_is_refused_before_it_is_ruled_out(self):
+        # without the permission of the model the answer is still a refusal
+        client = client_for(user_with("reader", "view_emailmessage"))
+        message = make_email()
+        url = f"/api/emailmessage/{message.pk}/"
+        self.assertEqual(client.post("/api/emailmessage/", {}).status_code, 403)
+        self.assertEqual(client.patch(url, {}).status_code, 403)
+        self.assertEqual(client.delete(url).status_code, 403)
+        self.assertTrue(EmailMessage.objects.filter(pk=message.pk).exists())
+
+    def test_the_resource_offers_reading_and_the_actions_only(self):
+        client = client_for(user_with("every", *EVERY_PERMISSION))
+        message = make_email()
+        for url in ("/api/emailmessage/", f"/api/emailmessage/{message.pk}/"):
+            with self.subTest(url=url):
+                allowed = client.options(url)["Allow"].split(",")
+                self.assertEqual(
+                    {method.strip() for method in allowed}, {"GET", "HEAD", "OPTIONS"}
+                )
+
+    def test_a_received_message_is_never_sent(self):
+        client = client_for(user_with("every", *EVERY_PERMISSION))
+        for status, url in (
+            ("sent", "{pk}/resend/"),
+            ("cancelled", "{pk}/resend/"),
+            ("pending", "{pk}/send/"),
+            ("cancelled", "{pk}/send/"),
+            ("failed", "{pk}/retry/"),
+        ):
+            received = make_received_email(status=status)
+            before = EmailMessage.objects.count()
+            with self.subTest(status=status, url=url), patch(
+                "ngen.views.email_message.async_send_email.delay"
+            ) as delay:
+                response = client.post(
+                    "/api/emailmessage/" + url.format(pk=received.pk)
+                )
+                self.assertEqual(response.status_code, 400, response.data)
+                self.assertEqual(
+                    response.data["error"], "A received email cannot be sent"
+                )
+                delay.assert_not_called()
+                self.assertEqual(EmailMessage.objects.count(), before)
+                received.refresh_from_db()
+                self.assertEqual(received.status, status)
+                self.assertFalse(received.retried)
+
+    def test_sending_all_pending_leaves_a_received_message_alone(self):
+        client = client_for(user_with("sender", "send_emailmessage"))
+        own = make_email()
+        received = make_received_email(status="pending")
+        with patch("ngen.views.email_message.async_send_email.delay") as delay:
+            response = client.post("/api/emailmessage/send_all_pending/")
+        self.assertEqual(response.data["count"], 1)
+        delay.assert_called_once_with(own.pk)
+        received.refresh_from_db()
+        self.assertEqual(received.status, "pending")
+
+    def test_a_message_is_inbound_unless_ngen_is_among_its_senders(self):
+        self.assertFalse(make_email().is_inbound)
+        self.assertFalse(
+            make_email(senders=[{"name": "N", "email": " NGEN@ngen.test "}]).is_inbound
+        )
+        self.assertTrue(make_received_email().is_inbound)
+        for senders in ([], None, [{}], [{"email": None}], ["ngen@ngen.test"]):
+            with self.subTest(senders=senders):
+                self.assertTrue(EmailMessage(senders=senders).is_inbound)
+        # with no address configured nothing can be told apart: nothing is sent
+        for unset in (None, "", "  "):
+            with self.subTest(unset=unset), override_config(EMAIL_SENDER=unset):
+                self.assertTrue(make_email().is_inbound)
+
+    def test_the_api_tells_received_messages_apart(self):
+        client = client_for(user_with("reader", "view_emailmessage"))
+        own, received = make_email(), make_received_email()
+        self.assertFalse(client.get(f"/api/emailmessage/{own.pk}/").data["is_inbound"])
+        self.assertTrue(
+            client.get(f"/api/emailmessage/{received.pk}/").data["is_inbound"]
+        )
+
+    def test_a_sent_message_is_resent_once_it_is_not_on_its_way(self):
+        client = client_for(user_with("sender", "send_emailmessage"))
+        answers = {
+            "sent": 201,
+            "cancelled": 201,
+            "pending": 400,
+            "sending": 400,
+            "retrying": 400,
+            # out of retries: it goes through retry, once
+            "failed": 400,
+        }
+        for status, answer in answers.items():
+            message = make_email(status=status)
+            with self.subTest(status=status), patch(
+                "ngen.views.email_message.async_send_email.delay"
+            ) as delay:
+                response = client.post(f"/api/emailmessage/{message.pk}/resend/")
+                self.assertEqual(response.status_code, answer, response.data)
+                self.assertEqual(delay.called, answer == 201)
+        failed = make_email(status="failed")
+        with patch("ngen.views.email_message.async_send_email.delay") as delay:
+            for answer in (201, 400):
+                response = client.post(f"/api/emailmessage/{failed.pk}/retry/")
+                self.assertEqual(response.status_code, answer, response.data)
+        delay.assert_called_once()
 
     def test_sending_all_pending_dispatches_every_pending_message(self):
         client = client_for(user_with("sender", "send_emailmessage"))
@@ -259,6 +367,7 @@ class TestEmailActionsPermissions(APITestCase):
         self.assertEqual(worker.get("/api/emailmessage/").status_code, 403)
 
 
+@override_config(EMAIL_SENDER=OWN_ADDRESS)
 class TestShippedGroupsOnTheQueue(APITestCase):
     """
     What each group of ngen/fixtures/group.json may do to the queue:
@@ -319,21 +428,18 @@ class TestShippedGroupsOnTheQueue(APITestCase):
                 with self.subTest(group=group.name, url=url):
                     self.assertEqual(client.get(url).status_code, answer)
 
-    def test_editing_and_deleting_a_message_for_every_group(self):
+    def test_no_group_writes_a_message_through_the_resource(self):
         for group in Group.objects.all():
             client = client_for(user_with(f"editor_{group.pk}", groups=[group]))
-            allowed = group.name in QUEUE_GROUPS
+            answer = 405 if group.name in QUEUE_GROUPS else 403
             message = make_email()
             url = f"/api/emailmessage/{message.pk}/"
             with self.subTest(group=group.name):
                 response = client.patch(url, {"subject": "Edited"}, format="json")
-                self.assertEqual(response.status_code, 200 if allowed else 403)
-                self.assertEqual(
-                    client.delete(url).status_code, 204 if allowed else 403
-                )
-                self.assertEqual(
-                    EmailMessage.objects.filter(pk=message.pk).exists(), not allowed
-                )
+                self.assertEqual(response.status_code, answer)
+                self.assertEqual(client.delete(url).status_code, answer)
+                message.refresh_from_db()
+                self.assertEqual(message.subject, "Test")
 
     def test_only_administrator_holds_anything_on_messages_in_the_fixture(self):
         # read from the file, as syncgroups does on a running installation

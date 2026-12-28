@@ -24,7 +24,13 @@ class EmailMessageFilter(django_filters.FilterSet):
         fields = ["status"]
 
 
-class EmailMessageViewSet(viewsets.ModelViewSet):
+class EmailMessageViewSet(viewsets.ReadOnlyModelViewSet):
+    """
+    The messages are records of the mail system, so the resource is read
+    only: nothing creates, edits or deletes one through it. What can be done
+    to a message is one of the actions below, each with its own permission.
+    """
+
     queryset = models.EmailMessage.objects.all().order_by("-created")
     filter_backends = [
         NgenSearchFilter,
@@ -36,10 +42,9 @@ class EmailMessageViewSet(viewsets.ModelViewSet):
     ordering_fields = ["id", "created", "modified", "date", "subject"]
     serializer_class = serializers.EmailMessageListSerializer
     permission_classes = [CustomModelPermissions]
-    # Queueing a message (add) is not the same as putting mail on the wire or
-    # taking it off the queue, and neither is editing it (change): each of the
-    # actions below asks for a permission of its own. Composing a new message
-    # queues it and sends it, so it asks for both
+    # Putting mail on the wire and taking it off the queue each ask for a
+    # permission of their own, none of them a permission of the model.
+    # Composing a new message queues it (add) and sends it, so it asks for both
     action_permissions = {
         "send_queued": "ngen.send_emailmessage",
         "send_all_pending": "ngen.send_emailmessage",
@@ -55,6 +60,22 @@ class EmailMessageViewSet(viewsets.ModelViewSet):
             return serializers.EmailMessageListSerializer
         return serializers.EmailMessageSerializer
 
+    @staticmethod
+    def received_cannot_be_sent(email_message, action_name):
+        """
+        A message ngen received, a bounce included, is only there to be read:
+        sending it would put somebody else's mail on the wire as ngen's own.
+        """
+        logger.warning(
+            "EmailQueue.%s: id=%s was received, not sent by ngen, skipping",
+            action_name,
+            email_message.id,
+        )
+        return Response(
+            {"error": "A received email cannot be sent"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
     @action(
         detail=True,
         methods=["post"],
@@ -63,6 +84,8 @@ class EmailMessageViewSet(viewsets.ModelViewSet):
     )
     def send_queued(self, request, pk=None):
         email_message = self.get_object()
+        if email_message.is_inbound:
+            return self.received_cannot_be_sent(email_message, "send")
         if email_message.status == models.EmailMessage.Status.SENT:
             logger.warning("EmailQueue.send: id=%s already sent, skipping", email_message.id)
             return Response(
@@ -100,8 +123,15 @@ class EmailMessageViewSet(viewsets.ModelViewSet):
         pending = models.EmailMessage.objects.filter(
             status=models.EmailMessage.Status.PENDING
         )
-        ids = list(pending.values_list("id", flat=True))
-        pending.update(status=models.EmailMessage.Status.SENDING)
+        # a received message is never pending, but it would not be sent
+        ids = [
+            message.id
+            for message in pending.only("id", "senders")
+            if not message.is_inbound
+        ]
+        models.EmailMessage.objects.filter(id__in=ids).update(
+            status=models.EmailMessage.Status.SENDING
+        )
         for email_id in ids:
             async_send_email.delay(email_id)
         logger.info(
@@ -120,6 +150,8 @@ class EmailMessageViewSet(viewsets.ModelViewSet):
     )
     def resend(self, request, pk=None):
         original = self.get_object()
+        if original.is_inbound:
+            return self.received_cannot_be_sent(original, "resend")
         if original.status not in (
             models.EmailMessage.Status.SENT,
             models.EmailMessage.Status.CANCELLED,
@@ -228,6 +260,8 @@ class EmailMessageViewSet(viewsets.ModelViewSet):
     )
     def retry(self, request, pk=None):
         original = self.get_object()
+        if original.is_inbound:
+            return self.received_cannot_be_sent(original, "retry")
         if original.status != models.EmailMessage.Status.FAILED:
             return Response(
                 {"error": "Only failed emails can be retried"},
