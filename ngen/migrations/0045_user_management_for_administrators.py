@@ -1,5 +1,6 @@
 # Numbered after 0044, the other migration of this branch, which it follows.
 
+from django.contrib.auth.management import create_permissions
 from django.db import migrations
 
 ADMINISTRATORS = "Administrator"
@@ -53,6 +54,21 @@ def leave_user_management_to_administrators(apps, schema_editor):
     using = schema_editor.connection.alias
     Group = apps.get_model("auth", "Group")
     Permission = apps.get_model("auth", "Permission")
+
+    # Permissions are made after the migrations run: on an installation that
+    # comes from before the ones of the profile existed they would not be
+    # there to be granted, and the groups would lose the edit of users, which
+    # is where their members changed their own password, with nothing in its
+    # place
+    # (the historical configuration of an application has no models module,
+    # which is what create_permissions looks at before doing anything)
+    app_config = apps.get_app_config("ngen")
+    models_module = getattr(app_config, "models_module", None)
+    app_config.models_module = True
+    try:
+        create_permissions(app_config, verbosity=0, using=using, apps=apps)
+    finally:
+        app_config.models_module = models_module
 
     management = permissions_named(Permission, using, USER_MANAGEMENT)
     profile = permissions_named(Permission, using, OWN_PROFILE)
