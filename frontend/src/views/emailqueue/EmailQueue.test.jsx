@@ -58,12 +58,13 @@ const MESSAGES = ["pending", "sending", "retrying", "sent", "cancelled", "failed
 
 // how many buttons of each action the messages above give: resend for the
 // sent and the cancelled one, cancel for the two on their way, and retry for
-// the failed one that was not retried yet. The received ones give none
+// the failed one that was not retried yet. The received ones give none that
+// sends; the pending one can still be discarded
 const CONTROLS = {
   send_now: 1,
   resend: 2,
   retry: 1,
-  discard: 1,
+  discard: 2,
   cancel: 2
 };
 
@@ -127,7 +128,7 @@ describe("row controls of the email queue", () => {
   });
 
   it("shows discarding with discard_emailmessage only", () => {
-    expect(renderTable(["view_emailmessage", "discard_emailmessage"])).toEqual({ send_now: 0, resend: 0, retry: 0, discard: 1, cancel: 0 });
+    expect(renderTable(["view_emailmessage", "discard_emailmessage"])).toEqual({ send_now: 0, resend: 0, retry: 0, discard: 2, cancel: 0 });
   });
 
   it("shows cancelling with cancel_emailmessage only", () => {
