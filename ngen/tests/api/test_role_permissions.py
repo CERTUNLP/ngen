@@ -65,8 +65,9 @@ class TestTheGroupsOfTheFixture(APITestCase):
     fixtures = FIXTURES + ["group.json"]
 
     def test_a_network_admin_does_not_identify_addresses(self):
-        # Only the forms that create and edit events, networks and templates
-        # call this endpoint, and a network admin has none of them
+        # The forms that create and edit events, networks and templates call
+        # this endpoint. A network admin has no event form, and the network
+        # ones write to the analyst endpoints, which are not theirs
         user = member_of("Network Admin", "netadmin")
         self.assertFalse(user.has_perm("ngen.use_stringidentifier"))
         response = client_for(user).post(

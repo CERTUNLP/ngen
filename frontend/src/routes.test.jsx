@@ -1,4 +1,7 @@
+import React from "react";
 import { describe, expect, it, vi } from "vitest";
+import { render } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 
 /**
  * A network admin reads their events and does not create or edit them. The
@@ -16,7 +19,11 @@ vi.mock("./components/Auth/AuthGuard", () => ({ default: () => null }));
 vi.mock("./components/Auth/PermissionGuard", () => ({ default: () => null }));
 vi.mock("./store", () => ({ default: { getState: () => ({ account: { user: {} } }), dispatch: () => {} } }));
 
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key) => key }) }));
+vi.mock("components/Auth/PermissionCheck", () => ({ default: ({ children }) => children }));
+
 const { default: routes } = await import("./routes");
+const { default: CrudButton } = await import("./components/Button/CrudButton");
 const { routePermissions } = await import("./utils/permissions");
 
 const paths = routes.map((route) => route.path);
@@ -38,7 +45,20 @@ describe("routes of the network admin", () => {
     expect(routePermissions("/events/edit/7")).toEqual(["change_event"]);
   });
 
-  it("send an unknown url to the start", () => {
+  it("end with the catch-all that takes a typed url that is no route", () => {
     expect(paths[paths.length - 1]).toBe("*");
+  });
+
+  it("do not render the buttons that led to those forms", () => {
+    const button = (to) =>
+      render(
+        <MemoryRouter>
+          <CrudButton type="edit" to={to} checkPermRoute />
+        </MemoryRouter>
+      ).container;
+
+    expect(button("/networkadmin/events/edit/7").innerHTML).toBe("");
+    expect(button("/networkadmin/events/create").innerHTML).toBe("");
+    expect(button("/events/edit/7").querySelector("button, a")).not.toBeNull();
   });
 });

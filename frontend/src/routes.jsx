@@ -603,8 +603,9 @@ const routes = [
     element: lazy(() => import("./views/event/ListEvent")),
     routeParams: { asNetworkAdmin: true, basePath: "/networkadmin" }
   },
-  // A network admin reads their events: there is no route to create or edit
-  // one, so the buttons that would lead there are not rendered either
+  // A network admin reads their events: there is no route to the form that
+  // creates or edits one, so the buttons that would lead there are not
+  // rendered either
   {
     exact: "true",
     path: "/networkadmin/events/view/:id",

@@ -307,7 +307,7 @@ class TestPermissionsNowCheckedAreGranted(TestCase):
         direct = user_with("direct", "change_network")
         retester = user_with("retester", "can_retest_event")
         reader = user_with("reader", "view_event")
-        # a network admin has no form that identifies addresses
+        # the network admin permissions do not bring the identifier
         network_admins = Group.objects.create(name="network admins")
         network_admins.permissions.set([perm("change_network_network_admin")])
         reports = user_with("reports", "add_event_network_admin")
