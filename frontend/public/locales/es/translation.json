@@ -322,6 +322,7 @@
   "ngen.email_queue.confirm_auto_send_off": "¿Está seguro de desactivar el envío automático? Los correos quedarán en la cola pendientes de envío manual.",
   "ngen.email_queue.confirm_auto_send_on": "¿Está seguro de activar el envío automático? Los correos se enviarán automáticamente al generarse.",
   "ngen.email_queue.sent": "Enviado",
+  "ngen.email_queue.received": "Recibido",
   "ngen.email_queue.subject": "Asunto",
   "ngen.email_queue.recipients": "Destinatarios",
   "ngen.email_queue.template": "Plantilla",

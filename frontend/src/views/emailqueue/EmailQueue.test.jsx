@@ -43,18 +43,22 @@ vi.mock("components/Alert/Alert", () => ({ default: () => null }));
 vi.mock("components/Pagination/AdvancedPagination", () => ({ default: () => null }));
 vi.mock("./DetailModalEmailQueue", () => ({ default: () => null }));
 
-// one message per status, and a failed one that was already retried
-const MESSAGES = ["pending", "sending", "retrying", "sent", "cancelled", "failed", "failed"].map((status, index) => ({
-  id: index + 1,
-  status,
-  subject: status,
-  recipients: [{ email: "to@ngen.test" }],
-  retried: index === 6
-}));
+// one message ngen sent per status, a failed one that was already retried,
+// and three it received: stored as sent, and two in states they never have
+const MESSAGES = ["pending", "sending", "retrying", "sent", "cancelled", "failed", "failed", "sent", "cancelled", "failed"].map(
+  (status, index) => ({
+    id: index + 1,
+    status,
+    subject: status,
+    recipients: [{ email: "to@ngen.test" }],
+    retried: index === 6,
+    is_inbound: index > 6
+  })
+);
 
 // how many buttons of each action the messages above give: resend for the
 // sent and the cancelled one, cancel for the two on their way, and retry for
-// the failed one that was not retried yet
+// the failed one that was not retried yet. The received ones give none
 const CONTROLS = {
   send_now: 1,
   resend: 2,
@@ -134,6 +138,14 @@ describe("row controls of the email queue", () => {
     expect(renderTable(["send_emailmessage", "discard_emailmessage", "cancel_emailmessage"])).toEqual(CONTROLS);
     cleanup();
     expect(renderTable([], true)).toEqual(CONTROLS);
+  });
+});
+
+describe("received messages in the email queue", () => {
+  it("are told apart from the ones ngen sent", () => {
+    renderTable(["view_emailmessage", "send_emailmessage"]);
+    expect(screen.getAllByText("ngen.email_queue.received").length).toBe(1);
+    expect(screen.getAllByText("ngen.email_queue.sent").length).toBe(1);
   });
 });
 

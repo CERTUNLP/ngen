@@ -322,6 +322,7 @@
   "ngen.email_queue.confirm_auto_send_off": "Are you sure you want to turn off auto-send? Emails will be queued and must be sent manually.",
   "ngen.email_queue.confirm_auto_send_on": "Are you sure you want to turn on auto-send? Emails will be sent automatically when generated.",
   "ngen.email_queue.sent": "Sent",
+  "ngen.email_queue.received": "Received",
   "ngen.email_queue.subject": "Subject",
   "ngen.email_queue.recipients": "Recipients",
   "ngen.email_queue.template": "Template",
