@@ -166,12 +166,17 @@ class TokensWithinReachAdmin:
     the admin site. They are shown in full and either is good to sign in as
     its user, so the permissions on them, which the administrators hold to
     act on the tokens of the users, follow the rule of the users: whoever is
-    not a superuser sees and acts on the tokens of the users within their
-    reach, their own among them, and on no others.
+    not a superuser and manages users (change_user) sees and acts on the
+    tokens of the users within their reach, their own among them, and on no
+    others; whoever does not manage users, on their own only.
     """
 
     def owners(self, request):
-        return users_within_reach(request.user)
+        # the tokens of the others are for whoever manages users, as their
+        # passwords are; anybody else has their own
+        if request.user.has_perm("ngen.change_user"):
+            return users_within_reach(request.user)
+        return User.objects.filter(pk=request.user.pk)
 
     def get_queryset(self, request):
         tokens = super().get_queryset(request)
