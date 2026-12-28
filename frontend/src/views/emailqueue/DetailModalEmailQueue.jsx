@@ -5,6 +5,8 @@ import { getEmailBody, getEmailFailmsg } from "api/services/emailqueue";
 import { ThemeContext } from "contexts/ThemeContext";
 
 const bodyStatus = (message, t) => {
+  // a message ngen received is stored as sent: say what it is, as the table does
+  if (message.is_inbound && message.status === "sent") return { label: t("ngen.email_queue.received"), bg: "secondary" };
   if (message.status === "failed") return { label: t("ngen.email_queue.failed"), bg: "danger" };
   if (message.status === "sent") return { label: t("ngen.email_queue.sent"), bg: "success" };
   if (message.status === "cancelled") return { label: t("ngen.email_queue.cancelled"), bg: "secondary" };

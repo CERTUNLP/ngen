@@ -44,8 +44,8 @@ vi.mock("components/Pagination/AdvancedPagination", () => ({ default: () => null
 vi.mock("./DetailModalEmailQueue", () => ({ default: () => null }));
 
 // one message ngen sent per status, a failed one that was already retried,
-// and three it received: stored as sent, and two in states they never have
-const MESSAGES = ["pending", "sending", "retrying", "sent", "cancelled", "failed", "failed", "sent", "cancelled", "failed"].map(
+// and four it received: stored as sent, and three in states they never have
+const MESSAGES = ["pending", "sending", "retrying", "sent", "cancelled", "failed", "failed", "sent", "cancelled", "failed", "pending"].map(
   (status, index) => ({
     id: index + 1,
     status,
