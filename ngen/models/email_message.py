@@ -14,7 +14,8 @@ from django.conf import settings
 
 class EmailMessage(AuditModelMixin):
     """
-    EmailMessage model — persistence layer for all outgoing emails.
+    EmailMessage model — the record of every email ngen sends and of the
+    ones it receives (is_inbound).
     Celery is the actual queue; EmailMessage is the audit log.
     """
 

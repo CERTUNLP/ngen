@@ -633,7 +633,7 @@ class TestQueuePermissionsMigrations(TestCase):
 
 class TestReceivedMessagesMigration(TestCase):
     """
-    0047 tells the messages already stored apart by their senders: the ones
+    0048 tells the messages already stored apart by their senders: the ones
     without the address of ngen among them were received.
     """
 
@@ -641,7 +641,7 @@ class TestReceivedMessagesMigration(TestCase):
 
     @staticmethod
     def migrate():
-        migration = import_module("ngen.migrations.0047_emailmessage_is_inbound")
+        migration = import_module("ngen.migrations.0048_mark_received_email_messages")
         migration.mark_received_messages(apps, None)
 
     def stored(self, senders):
@@ -675,9 +675,29 @@ class TestReceivedMessagesMigration(TestCase):
                 self.migrate()
                 self.assertFalse(self.is_inbound(received))
 
+    def test_an_address_that_is_not_configured_reads_as_none(self):
+        migration = import_module("ngen.migrations.0048_mark_received_email_messages")
+        for unset in (None, "", "  "):
+            with self.subTest(unset=unset), patch(
+                "constance.config", SimpleNamespace(EMAIL_SENDER=unset)
+            ):
+                self.assertEqual(migration.own_address(), "")
+
+    def test_a_settings_store_that_does_not_answer_stops_the_migration(self):
+        # leaving everything unmarked would let received mail be resent
+        class Down:
+            @property
+            def EMAIL_SENDER(self):
+                raise ConnectionError("down")
+
+        received = self.stored([{"name": "V", "email": "victim@other.test"}])
+        with patch("constance.config", Down()), self.assertRaises(ConnectionError):
+            self.migrate()
+        self.assertFalse(self.is_inbound(received))
+
     @override_config(EMAIL_SENDER=OWN_ADDRESS)
     def test_more_messages_than_a_batch(self):
-        migration = import_module("ngen.migrations.0047_emailmessage_is_inbound")
+        migration = import_module("ngen.migrations.0048_mark_received_email_messages")
         received = [
             self.stored([{"name": "V", "email": "victim@other.test"}]) for _ in range(5)
         ]

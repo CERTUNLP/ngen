@@ -3,6 +3,7 @@ import logging
 from rest_framework import filters, viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from django.db import transaction
 from django.utils import timezone
 from constance import config
 from ngen import models, serializers
@@ -124,8 +125,13 @@ class EmailMessageViewSet(viewsets.ReadOnlyModelViewSet):
         pending = models.EmailMessage.objects.filter(
             status=models.EmailMessage.Status.PENDING, is_inbound=False
         )
-        ids = list(pending.values_list("id", flat=True))
-        pending.update(status=models.EmailMessage.Status.SENDING)
+        # the rows are held while they change, so that what is dispatched is
+        # exactly what was pending: nothing discarded or sent in between
+        with transaction.atomic():
+            ids = list(pending.select_for_update().values_list("id", flat=True))
+            models.EmailMessage.objects.filter(id__in=ids).update(
+                status=models.EmailMessage.Status.SENDING
+            )
         for email_id in ids:
             async_send_email.delay(email_id)
         logger.info(
