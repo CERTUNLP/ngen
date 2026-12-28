@@ -43,7 +43,8 @@ SHIPPED_BY_MISTAKE = [
 ]
 
 # What it was meant to hold and did not: reading what belongs to the
-# networks of the user, and the catalogs the lists need
+# networks of the user, the catalogs the lists need, and the taxonomies,
+# which say what their events are about
 MISSING = [
     ("view_event_network_admin", "ngen", "event"),
     ("view_evidence_network_admin", "ngen", "evidence"),
@@ -52,6 +53,7 @@ MISSING = [
     ("view_contact_network_admin", "ngen", "contact"),
     ("view_minified_state", "ngen", "custompermissionsupport"),
     ("view_minified_tag", "ngen", "custompermissionsupport"),
+    ("view_taxonomy", "ngen", "taxonomy"),
 ]
 
 

@@ -87,10 +87,10 @@ Pull the new image (or the code) and start the app again: the container applies 
 
 The groups of `ngen/fixtures/group.json` (Administrator, Analist, Incident Responder, Network Admin) are only loaded on a brand new installation, so that the changes an administrator made to them are kept. When a release changes what a shipped group holds, a migration applies that change, and only that change, to the installations already running. The permissions added to a group by hand, the groups created by an administrator and a shipped group that was renamed are never touched.
 
-The migration `0040_network_admin_group_permissions` repairs the "Network Admin" group this way. The group had been shipped with the permissions of other roles, and without the ones to read anything:
+The migration `0040_network_admin_group_permissions` repairs the "Network Admin" group this way. The group had been shipped with the permissions of other roles, and without the ones to read what belongs to the networks of the user:
 
 - revoked: `delete_event_network_admin`, `change_network_network_admin`, `change_taxonomy`, `delete_taxonomy`, `add_edge`, `add_artifact`, `view_emailmessage`, `view_group`, `view_permission`, `view_minified_user`, `view_minified_case`, `view_minified_artifact` and the four of `communicationchanneltyperelation`;
-- granted: `view_event_network_admin`, `view_evidence_network_admin`, `view_network_network_admin`, `view_networkentity_network_admin`, `view_contact_network_admin`, `view_minified_state` and `view_minified_tag`.
+- granted: `view_event_network_admin`, `view_evidence_network_admin`, `view_network_network_admin`, `view_networkentity_network_admin`, `view_contact_network_admin`, `view_minified_state`, `view_minified_tag` and `view_taxonomy`.
 
 A revoked permission that an administrator does want the group to hold (it cannot be told apart from the one shipped by mistake) has to be granted again after upgrading.
 

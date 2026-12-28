@@ -2673,6 +2673,11 @@
         "event"
       ],
       [
+        "view_taxonomy",
+        "ngen",
+        "taxonomy"
+      ],
+      [
         "view_minified_taxonomy",
         "ngen",
         "custompermissionsupport"
