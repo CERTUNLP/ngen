@@ -1,15 +1,23 @@
 import React, { useEffect } from "react";
 import { Form } from "react-bootstrap";
-import { validateContactMail, validateContactPhone, validateContactTelegram, validateContactURI } from "../../../utils/validators/contact";
+import {
+  isContactUsernameUntouched,
+  validateContactMail,
+  validateContactPhone,
+  validateContactTelegram,
+  validateContactURI
+} from "../../../utils/validators/contact";
 import { useTranslation } from "react-i18next";
 
 const FormContactSelectUsername = (props) => {
-  // props: selectedType, contact, setContact, setValidContact
+  // props: selectedType, contact, setContact, setValidContact, original
+  // original: the contact as it is stored, when it is being edited
+  const untouched = isContactUsernameUntouched(props.contact, props.selectedType, props.original);
   useEffect(() => {
     if (username) {
-      props.setValidContact(!props.contact || username.condition);
+      props.setValidContact(!props.contact || untouched || username.condition);
     }
-  }, [props.contact, props.selectedType]);
+  }, [props.contact, props.selectedType, untouched]);
   const { t } = useTranslation();
   const typeValue = [
     {
@@ -60,9 +68,9 @@ const FormContactSelectUsername = (props) => {
             onChange={(e) => {
               props.setContact(e.target.value);
             }}
-            isInvalid={username.isInvalid}
+            isInvalid={!untouched && username.isInvalid}
           />
-          {!props.contact || username.condition ? "" : <div className="invalid-feedback"> {username.messageDanger} </div>}
+          {!props.contact || untouched || username.condition ? "" : <div className="invalid-feedback"> {username.messageDanger} </div>}
         </Form.Group>
       </React.Fragment>
     );

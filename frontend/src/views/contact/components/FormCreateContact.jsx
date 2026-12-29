@@ -9,7 +9,8 @@ import { useTranslation } from "react-i18next";
 import CrudButton from "components/Button/CrudButton";
 
 const FormCreateContact = (props) => {
-  // props: name, setName, role, setRole, priority, setPriority, type, setType, contact, setContact, keypgp, setKey, ifConfirm, ifCancel
+  // props: name, setName, role, setRole, priority, setPriority, type, setType, contact, setContact, keypgp, setKey, ifConfirm, ifCancel,
+  // original (the stored contact, when editing)
   const [validContact, setValidContact] = useState(false);
   const [prioritiesOption, setPrioritiesOption] = useState([]);
   const [userOptions, setUserOptions] = useState([]);
@@ -172,6 +173,7 @@ const FormCreateContact = (props) => {
               value={props.contact ?? ""}
               setContact={props.setContact}
               setValidContact={setValidContact}
+              original={props.original}
             />
           </Col>
         </Row>
