@@ -25,6 +25,7 @@ from ngen.models import (
     Case,
     CaseTemplate,
     Contact,
+    ContactCheck,
     Evidence,
     Event,
     Feed,
@@ -1521,6 +1522,7 @@ class NetworkAdminTestCase(APITestCase):
                 "name", flat=True
             )
         )
+        foreign = [secret for secret in foreign if secret]
         pages = {
             path: self.html(path)
             for path in [
@@ -1537,11 +1539,21 @@ class NetworkAdminTestCase(APITestCase):
             for secret in foreign:
                 with self.subTest(path=path, secret=secret):
                     self.assertNotIn(secret, page)
-        # the form is there, with what is theirs to choose from
+        # the form is there, and its filters by a related object take an id
+        # instead of listing what there is to choose from
         networks = pages[self.url("network/")]
-        self.assertIn(f"{self.contact.username} (", networks)
-        self.assertIn(self.entity.name, networks)
-        self.assertIn("Network entity", networks)
+        for name in ("contacts", "network_entity"):
+            self.assertRegex(networks, rf'<input[^>]*name="{name}"')
+            self.assertNotRegex(networks, rf'<select[^>]*name="{name}"')
+        self.assertRegex(pages[self.url("event/")], r'<input[^>]*name="case"')
+        # nor does the page of an action they may take come with more
+        response = self.client.get(
+            self.url(f"event/marksolved/{self.own_events[0].uuid}/"),
+            HTTP_ACCEPT="text/html",
+        )
+        self.assertEqual(response.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
+        for secret in foreign:
+            self.assertNotIn(secret, response.content.decode())
         # and for whoever may list them, the choices are all there
         admin = self.client_for("ngen", "ngen")
         page = admin.get("/api/taxonomy/", HTTP_ACCEPT="text/html").content.decode()
@@ -1551,22 +1563,16 @@ class NetworkAdminTestCase(APITestCase):
         self.assertIn(self.other_contact.username, page)
         self.assertIn(self.other_entity.name, page)
 
-    def test_filters_by_a_related_object_take_only_what_is_theirs(self):
-        # What is not among the choices is refused as a value that does not
-        # exist, whether it does or not
-        refused = [
-            ("network/", {"contacts": self.other_contact.id}),
-            ("network/", {"contacts": 987654}),
-            ("network/", {"network_entity": self.other_entity.id}),
-            ("network/", {"network_entity": 987654}),
-            ("event/", {"case": self.other_case.id}),
-            ("event/", {"case": 987654}),
-        ]
-        for path, params in refused:
-            with self.subTest(path=path, params=params):
-                response = self.client.get(self.url(path), params)
-                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+    def test_filters_by_a_related_object_match_only_what_is_theirs(self):
+        # The id of what belongs to others matches nothing, as one that does
+        # not exist
         accepted = [
+            ("network/", {"contacts": self.other_contact.id}, 0),
+            ("network/", {"contacts": 987654}, 0),
+            ("network/", {"network_entity": self.other_entity.id}, 0),
+            ("network/", {"network_entity": 987654}, 0),
+            ("event/", {"case": self.other_case.id}, 0),
+            ("event/", {"case": 987654}, 0),
             ("network/", {"contacts": self.contact.id}, 1),
             ("network/", {"network_entity": self.entity.id}, 1),
             ("event/", {"case": self.mixed_case.id}, 1),
@@ -1602,7 +1608,22 @@ class NetworkAdminTestCase(APITestCase):
             admin.get("/api/event/", {"template_id": 987654}).data["count"], 0
         )
 
+        # two contacts of theirs, one of them checked: ordered by the checks,
+        # ascending and descending tell them apart
         self.network.contacts.add(self.other_contact)
+        check = ContactCheck.objects.create(contact=self.other_contact, confirmed=True)
+        Contact.objects.filter(pk=self.other_contact.pk).update(last_check=check)
+        by_check = [
+            [
+                r["url"]
+                for r in admin.get(
+                    "/api/contact/",
+                    {"ordering": ordering, "network_id": self.network.id},
+                ).data["results"]
+            ]
+            for ordering in ("last_check", "-last_check")
+        ]
+        self.assertNotEqual(by_check[0], by_check[1])
         default = [
             r["url"] for r in self.client.get(self.url("contact/")).data["results"]
         ]
