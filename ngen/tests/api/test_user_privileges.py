@@ -1556,9 +1556,13 @@ class TestGroupAdministration(APITestCase):
         )
         self.assertIn(str(granted), taken["objects"])
         # and it is read through the api of the audit log
-        listed = client.get("/api/audit/", {"content_type__model": "group"})
+        listed = client.get(
+            "/api/audit/",
+            {"content_type__model": "group", "object_id": self.group.pk},
+        )
         self.assertEqual(listed.status_code, 200, listed.data)
-        self.assertGreaterEqual(listed.data["count"], 2)
+        self.assertEqual(listed.data["count"], before + 2)
+        self.assertIn(str(granted), listed.data["results"][0]["changes"])
 
     def test_a_group_of_another_or_a_new_one_follows_the_rule_too(self):
         other = Group.objects.create(name="Elsewhere")
@@ -2000,6 +2004,27 @@ class TestEnvironmentSecrets(SimpleTestCase):
             mask_secrets("redis://one/0?password=a,b,redis://two/1?password=c"),
             "redis://one/0?password=******,redis://two/1?password=******",
         )
+        # only the secret is rewritten: a list of hosts after the port, a
+        # url without authority and whatever follows the url stay as written
+        for written, shown in (
+            ("redis://u:p@h1:6379,h2:6379", "redis://u:******@h1:6379,h2:6379"),
+            ("redis://u:p@h:6379, next", "redis://u:******@h:6379, next"),
+            ("redis://u:p@h:6379;", "redis://u:******@h:6379;"),
+            (
+                "redis://a:b@one:1,,redis://c:d@two:2",
+                "redis://a:******@one:1,,redis://c:******@two:2",
+            ),
+            (
+                "unix:///run/redis.sock?password=s3cret",
+                "unix:///run/redis.sock?password=******",
+            ),
+            ("REDIS://U:p@[::1]:6379/0?db=1", "REDIS://U:******@[::1]:6379/0?db=1"),
+            # what a parser refuses is masked all the same
+            ("redis://u:p@h]/0?password=x", "redis://u:******@h]/0?password=******"),
+            ("redis://u:p@[::1", "redis://u:******@[::1"),
+        ):
+            with self.subTest(url=written):
+                self.assertEqual(mask_secrets(written), shown)
         # what is not a secret is left as it was written, and so is a secret
         # parameter with nothing in it
         for untouched in (
