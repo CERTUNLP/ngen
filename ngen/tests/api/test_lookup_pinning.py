@@ -9,6 +9,7 @@ the same port, so that only the address tells them apart.
 """
 
 import datetime
+import gzip
 import http.server
 import ipaddress
 import json
@@ -19,6 +20,7 @@ import socket
 import ssl
 import tempfile
 import threading
+import time
 from unittest.mock import patch
 
 import requests
@@ -27,12 +29,16 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 from ngen.models.common.parsing import StringType
 from ngen.services.contact_lookup import (
+    LOOKUP_DEADLINE,
     ContactLookupService,
+    Deadline,
+    LookupTimeout,
     NotPublicURL,
+    PublicAdapter,
     PublicSession,
     SecurityTxtRefused,
 )
@@ -40,7 +46,8 @@ from ngen.services.contact_lookup import (
 PUBLIC = "127.0.0.2"
 OTHER_PUBLIC = "127.0.0.3"
 # public as well, and nothing listens there
-SILENT_PUBLIC = "127.0.0.4"
+SILENT = tuple(f"127.0.0.{last}" for last in range(4, 10))
+SILENT_PUBLIC = SILENT[0]
 INSIDE = "127.0.0.1"
 REAL_GETADDRINFO = socket.getaddrinfo
 
@@ -53,9 +60,88 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     protocol_version = "HTTP/1.1"
 
+    BIG = 32 * 1024 * 1024
+
+    def write_big(self):
+        """
+        Write BIG bytes, or as many as the client takes, and note how many.
+        """
+        server = self.server
+        chunk = b"#" * 65536
+        try:
+            while server.sent < self.BIG:
+                self.wfile.write(chunk)
+                server.sent += len(chunk)
+        except OSError:
+            pass
+        server.done.set()
+
+    def drip(self):
+        """
+        A byte every few hundredths of a second, for as long as it is read.
+        """
+        try:
+            for _ in range(150):
+                self.wfile.write(b"a")
+                self.wfile.flush()
+                self.server.sent += 1
+                time.sleep(0.02)
+        except OSError:
+            pass
+        self.server.done.set()
+
     def do_GET(self):
         server = self.server
         server.asked.append((self.headers.get("Host"), self.path))
+        server.encodings.append(self.headers.get("Accept-Encoding"))
+        if self.path.startswith("/big-to/"):
+            # a redirect with a body far beyond any limit
+            name, _, path = self.path[len("/big-to/") :].partition("/")
+            self.send_response(302)
+            self.send_header(
+                "Location", f"{server.scheme}://{name}:{server.server_port}/{path}"
+            )
+            self.send_header("Content-Length", str(self.BIG))
+            self.end_headers()
+            self.write_big()
+            return
+        if self.path == "/busy":
+            # asked too often, come back in an hour, and a body to read first
+            self.send_response(429)
+            self.send_header("Retry-After", "3600")
+            self.send_header("Content-Length", str(self.BIG))
+            self.end_headers()
+            self.write_big()
+            return
+        if self.path == "/big":
+            self.send_response(200)
+            self.send_header("Content-Length", str(self.BIG))
+            self.end_headers()
+            self.write_big()
+            return
+        if self.path == "/drip":
+            self.send_response(200)
+            self.send_header("Content-Length", "65536")
+            self.end_headers()
+            self.drip()
+            return
+        if self.path == "/drip-chunked":
+            # one chunk announced whole and sent a byte at a time
+            self.send_response(200)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(b"10000\r\n")
+            self.drip()
+            return
+        if self.path == "/gzip":
+            # a little on the wire, a lot once inflated
+            body = gzip.compress(b"\0" * self.BIG)
+            self.send_response(200)
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path.startswith("/to/"):
             name, _, path = self.path[len("/to/") :].partition("/")
             self.send_response(302)
@@ -92,6 +178,9 @@ class Server(http.server.ThreadingHTTPServer):
         self.label = label
         self.scheme = "https" if context else "http"
         self.asked = []
+        self.encodings = []
+        self.sent = 0
+        self.done = threading.Event()
         self.connections = 0
         self.names = []
         self.related = None
@@ -270,6 +359,9 @@ class TestPinnedAddress(SimpleTestCase):
     def setUp(self):
         for server in self.servers:
             server.asked.clear()
+            server.encodings.clear()
+            server.sent = 0
+            server.done.clear()
             server.names.clear()
             server.connections = 0
             server.related = None
@@ -287,8 +379,8 @@ class TestPinnedAddress(SimpleTestCase):
                 ContactLookupService,
                 "is_public_address",
                 staticmethod(
-                    lambda address: str(address)
-                    in (PUBLIC, OTHER_PUBLIC, SILENT_PUBLIC)
+                    lambda address: str(address) in (PUBLIC, OTHER_PUBLIC)
+                    or str(address) in SILENT
                 ),
             ),
             patch.object(
@@ -386,6 +478,137 @@ class TestPinnedAddress(SimpleTestCase):
         with PublicSession() as session, self.assertRaises(NotPublicURL):
             session.get(self.url("mixed.test", "x"), timeout=5)
         self.assertNothingInside()
+
+    def test_a_name_with_many_addresses_is_tried_at_three(self):
+        # the one that answers is the sixth: it is not reached
+        self.answers["many.test"] = [SILENT[:5] + (PUBLIC,)]
+        with PublicSession() as session:
+            with self.assertRaises(requests.exceptions.ConnectionError):
+                session.get(self.url("many.test", "x"), timeout=5)
+        self.assertEqual(self.public.connections, 0)
+        self.assertEqual(self.resolved, ["many.test"])
+
+    # the size of an answer
+
+    def test_the_setup_reproduces_a_redirect_read_whole(self):
+        # as before: requests reads the body of a redirect by itself to tell
+        # where it leads, before the caller reads a byte, limit or not
+        self.answers["first.test"] = [PUBLIC]
+        response = requests.get(
+            self.url("first.test", "big-to/second.test/security.txt"),
+            allow_redirects=False,
+            stream=True,
+            timeout=5,
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.public.sent, Handler.BIG)
+        self.assertEqual(len(response.content), Handler.BIG)
+
+    def test_the_body_of_a_redirect_is_read_up_to_the_limit(self):
+        self.answers["first.test"] = [PUBLIC]
+        self.answers["second.test"] = [OTHER_PUBLIC]
+        url, text = ContactLookupService.fetch_securitytxt(
+            self.url("first.test", "big-to/second.test/security.txt")
+        )
+        self.assertEqual(url, self.url("second.test", "security.txt"))
+        self.assertIn("abuse@other.test", text)
+        # the server gave up long before the end: nobody was reading
+        self.assertTrue(self.public.done.wait(5))
+        self.assertLess(self.public.sent, Handler.BIG // 2)
+
+    def test_the_redirects_that_requests_follows_are_read_up_to_the_limit(self):
+        # as whoisit asks: requests follows the redirect by itself
+        self.answers["first.test"] = [PUBLIC]
+        self.answers["second.test"] = [OTHER_PUBLIC]
+        with PublicSession(PublicAdapter(max_bytes=1000)) as session:
+            response = session.get(
+                self.url("first.test", "big-to/second.test/final"), timeout=5
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("other", response.text)
+        self.assertEqual(len(response.history), 1)
+        self.assertEqual(len(response.history[0].content), 1000)
+        self.assertTrue(self.public.done.wait(5))
+        self.assertLess(self.public.sent, Handler.BIG // 2)
+
+    def test_an_answer_is_read_up_to_the_limit(self):
+        self.answers["big.test"] = [PUBLIC]
+        url, text = ContactLookupService.fetch_securitytxt(self.url("big.test", "big"))
+        self.assertEqual(len(text), ContactLookupService.SECURITYTXT_MAX_BYTES)
+        self.assertTrue(self.public.done.wait(5))
+        self.assertLess(self.public.sent, Handler.BIG // 2)
+        # whoever reads the answer afterwards gets what was read, no more
+        with PublicSession(PublicAdapter(max_bytes=1000)) as session:
+            response = session.get(self.url("big.test", "big"), timeout=5, stream=True)
+            self.assertEqual(len(response.content), 1000)
+            self.assertEqual(len(b"".join(response.iter_content(100))), 1000)
+
+    def test_a_compressed_answer_is_read_up_to_the_limit(self):
+        self.answers["zip.test"] = [PUBLIC]
+        with PublicSession(PublicAdapter(max_bytes=1000)) as session:
+            response = session.get(self.url("zip.test", "gzip"), timeout=5)
+        # no compression was asked for, and the one that came is undone up
+        # to the limit and no further
+        self.assertEqual(self.public.encodings, ["identity"])
+        self.assertEqual(response.content, b"\0" * 1000)
+
+    def test_an_answer_to_ask_again_later_is_not_waited_for(self):
+        # urllib3 would read the body whole and sleep for as long as the
+        # answer says before asking again: the rdap session does neither
+        self.answers["busy.test"] = [PUBLIC]
+        theirs = whoisit.utils._default_session["secure"]
+        self.addCleanup(whoisit.utils._default_session.__setitem__, "secure", theirs)
+        session = ContactLookupService.rdap_session()
+        session.close()
+        self.addCleanup(session.close)
+        started = time.monotonic()
+        response = session.get(self.url("busy.test", "busy"), timeout=5)
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(len(response.content), ContactLookupService.RDAP_MAX_BYTES)
+        self.assertEqual(self.public.connections, 1)
+        self.assertTrue(self.public.done.wait(5))
+        self.assertLess(self.public.sent, Handler.BIG // 2)
+
+    # the time of a lookup
+
+    def test_the_setup_reproduces_an_answer_that_outlasts_its_timeout(self):
+        # as before: the timeout is of each wait, and no wait is that long
+        self.answers["slow.test"] = [PUBLIC]
+        started = time.monotonic()
+        response = requests.get(self.url("slow.test", "drip"), stream=True, timeout=0.5)
+        with self.assertRaises(Exception):
+            response.raw.read(64 * 1024)
+        self.assertGreater(time.monotonic() - started, 2)
+
+    def test_an_answer_that_comes_a_byte_at_a_time_ends_with_the_lookup(self):
+        self.answers["slow.test"] = [PUBLIC]
+        for path in ("drip", "drip-chunked"):
+            with self.subTest(path=path), override_settings(LOOKUP_TIMEOUT=0.5):
+                started = time.monotonic()
+                with PublicSession() as session, self.assertRaises(LookupTimeout):
+                    session.get(self.url("slow.test", path), timeout=5)
+                self.assertLess(time.monotonic() - started, 2)
+                started = time.monotonic()
+                with self.assertRaises(LookupTimeout):
+                    ContactLookupService.fetch_securitytxt(self.url("slow.test", path))
+                self.assertLess(time.monotonic() - started, 2)
+
+    def test_the_time_is_of_the_lookup_and_not_of_each_request(self):
+        self.answers["slow.test"] = [PUBLIC]
+        token = LOOKUP_DEADLINE.set(Deadline(0.5))
+        self.addCleanup(LOOKUP_DEADLINE.reset, token)
+        started = time.monotonic()
+        with self.assertRaises(LookupTimeout):
+            ContactLookupService.fetch_securitytxt(self.url("slow.test", "drip"))
+        connections = self.public.connections
+        # what the lookup still had to ask is not asked
+        with self.assertRaises(LookupTimeout):
+            ContactLookupService.fetch_securitytxt(self.url("slow.test", "drip"))
+        with PublicSession() as session, self.assertRaises(LookupTimeout):
+            session.get(self.url("slow.test", "x"), timeout=5)
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(self.public.connections, connections)
 
     # redirects
 

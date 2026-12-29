@@ -18,6 +18,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from celery.schedules import crontab
+from django.core.exceptions import ImproperlyConfigured
 from django.utils.translation import gettext_lazy
 from django.utils.safestring import mark_safe
 
@@ -690,6 +691,31 @@ LOGO_PATH = os.path.join(f"{MEDIA_ROOT}", CONSTANCE_CONFIG["TEAM_LOGO"][0])
 origin_path = os.path.join(f"{STATIC_ROOT}", "img", "teamlogo.png")
 if not os.path.exists(LOGO_PATH) and os.path.exists(origin_path):
     shutil.copy(origin_path, LOGO_PATH)
+
+# The contact lookup asks hosts that a user names. A lookup as a whole (the
+# names it resolves, the pages it asks for) is given LOOKUP_TIMEOUT seconds:
+# the timeout of a socket only bounds each wait, and an answer that comes a
+# byte at a time is never late for it. Some waits are not the lookup's to cut
+# short (the headers of an answer, a whois server): celery interrupts the
+# task that runs the lookup past LOOKUP_SOFT_TIME_LIMIT, and kills its
+# process past LOOKUP_TIME_LIMIT. The limits of celery only work in a worker
+# with the prefork pool, the default one
+LOOKUP_TIMEOUT = int(os.environ.get("NGEN_LOOKUP_TIMEOUT", 60))
+LOOKUP_SOFT_TIME_LIMIT = int(
+    os.environ.get("NGEN_LOOKUP_SOFT_TIME_LIMIT", LOOKUP_TIMEOUT + 60)
+)
+LOOKUP_TIME_LIMIT = int(
+    os.environ.get("NGEN_LOOKUP_TIME_LIMIT", LOOKUP_SOFT_TIME_LIMIT + 30)
+)
+# An interruption that comes before the time of the lookup is over stops one
+# wait and the lookup goes on, and a kill that comes before the interruption
+# gives it no chance to end by itself
+if not 0 < LOOKUP_TIMEOUT < LOOKUP_SOFT_TIME_LIMIT < LOOKUP_TIME_LIMIT:
+    raise ImproperlyConfigured(
+        "NGEN_LOOKUP_TIMEOUT, NGEN_LOOKUP_SOFT_TIME_LIMIT and "
+        "NGEN_LOOKUP_TIME_LIMIT have to be positive and in that order: "
+        f"{LOOKUP_TIMEOUT}, {LOOKUP_SOFT_TIME_LIMIT}, {LOOKUP_TIME_LIMIT}"
+    )
 
 LOGO_WIDE_SIZE = (200, 50)
 # Pillow only refuses an image above twice its own bomb limit; the logo is

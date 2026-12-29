@@ -1,7 +1,10 @@
+import contextvars
 import ipaddress
+import time
 import whois
 import whoisit
 import socket
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as ResolveTimeout
 import requests
@@ -11,7 +14,8 @@ from urllib.parse import urljoin, urlparse
 from publicsuffix2 import get_sld
 from requests.adapters import HTTPAdapter
 from requests.utils import select_proxy
-from urllib3.exceptions import LocationParseError
+from django.conf import settings
+from urllib3.exceptions import HTTPError, LocationParseError
 from urllib3.util import parse_url
 
 from ngen.models.common.parsing import StringIdentifier, StringType
@@ -26,6 +30,35 @@ logger = logging.getLogger(__name__)
 # 6to4 address, which is inside
 IPV6_GLOBAL_UNICAST = ipaddress.ip_network("2000::/3")
 IPV6_6TO4 = ipaddress.ip_network("2002::/16")
+
+
+class Deadline:
+    """
+    The moment by which a lookup has to be over. A timeout of a socket only
+    bounds each wait for it, so an answer that comes a byte at a time is
+    never late for it: what is left until the deadline bounds the whole.
+    """
+
+    def __init__(self, seconds):
+        self.end = time.monotonic() + seconds
+
+    def remaining(self):
+        return self.end - time.monotonic()
+
+
+# The deadline of the lookup that is running, set by the lookup as a whole.
+# A request made outside of one gets a deadline of its own
+LOOKUP_DEADLINE = contextvars.ContextVar("lookup_deadline", default=None)
+
+
+def lookup_deadline():
+    return LOOKUP_DEADLINE.get() or Deadline(settings.LOOKUP_TIMEOUT)
+
+
+class LookupTimeout(requests.exceptions.Timeout):
+    """
+    The time a lookup is given was over before the answer was.
+    """
 
 
 class SecurityTxtRefused(Exception):
@@ -64,7 +97,20 @@ class PublicAdapter(HTTPAdapter):
     so the proxy does not resolve the name either. A plain http request has
     no tunnel, and is not made through a proxy (a SOCKS one is given the
     address like a tunnel is).
+
+    The answer is read here, whole, before requests or whoever asked gets to
+    it: up to ``max_bytes`` and until the deadline of the lookup, whatever
+    the answer is, the body of a redirect included. requests reads that one
+    by itself and without a limit to follow it or to tell where it leads.
     """
+
+    READ_SIZE = 8192
+
+    def __init__(self, max_bytes=None):
+        # No retries: urllib3 would read the answer it retries, and wait for
+        # the next try, before this adapter gets to bound either
+        super().__init__(max_retries=0)
+        self.max_bytes = max_bytes or ContactLookupService.RDAP_MAX_BYTES
 
     def send(
         self, request, stream=False, timeout=None, verify=True, cert=None, proxies=None
@@ -84,14 +130,106 @@ class PublicAdapter(HTTPAdapter):
             raise PlainHTTPThroughProxy(
                 f"Not requested, plain http through a proxy: {request.url!r}"
             )
-        return super().send(
-            request,
-            stream=stream,
-            timeout=timeout,
-            verify=verify,
-            cert=cert,
-            proxies=proxies,
+        deadline = lookup_deadline()
+        remaining = deadline.remaining()
+        if remaining <= 0:
+            raise LookupTimeout(f"Not requested, the lookup took too long: {request.url!r}")
+        # each wait of the socket: never longer than what is left
+        waits = timeout if isinstance(timeout, tuple) else (timeout, timeout)
+        connect, wait = (
+            min(ContactLookupService.SECURITYTXT_TIMEOUT if each is None else each, remaining)
+            for each in waits
         )
+        try:
+            response = super().send(
+                request,
+                # the body is not read by requests: see read_within_limits
+                stream=True,
+                timeout=(connect, wait),
+                verify=verify,
+                cert=cert,
+                proxies=proxies,
+            )
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError):
+            if deadline.remaining() <= 0:
+                # the wait that ended was the last one the lookup had left
+                raise LookupTimeout(
+                    f"The lookup took too long, no answer of {request.url!r}"
+                )
+            raise
+        self.read_within_limits(response, deadline, wait)
+        return response
+
+    def read_within_limits(self, response, deadline, wait):
+        """
+        Read the body of ``response`` up to ``max_bytes`` and until the
+        deadline, and leave it in the response as if requests had read it.
+        What is beyond the limit is not read, and the connection not used
+        again. Past the deadline the lookup is over.
+        """
+        raw = response.raw
+        body = b""
+        complete = False
+        try:
+            while len(body) < self.max_bytes:
+                remaining = deadline.remaining()
+                if remaining <= 0:
+                    raise LookupTimeout(
+                        f"The lookup took too long, the answer of {response.url!r} "
+                        "was not read whole"
+                    )
+                sock = getattr(getattr(raw, "connection", None), "sock", None)
+                if sock is not None:
+                    sock.settimeout(min(wait, remaining))
+                # What there is, not all that was asked for: a body that
+                # comes a byte at a time is back here after each one. (The
+                # line that opens a chunk and the ones that close a chunked
+                # body are read whole, like the headers: see the task.)
+                chunk = raw.read1(
+                    min(self.READ_SIZE, self.max_bytes - len(body)),
+                    decode_content=False,
+                )
+                if not chunk:
+                    complete = True
+                    break
+                body += chunk
+        except LookupTimeout:
+            raw.close()
+            raw.release_conn()
+            raise
+        except (HTTPError, OSError) as error:
+            raw.close()
+            raw.release_conn()
+            if deadline.remaining() <= 0:
+                # the wait of the socket that ended was the last one left
+                raise LookupTimeout(
+                    f"The lookup took too long, the answer of {response.url!r} "
+                    "was not read whole"
+                )
+            raise requests.exceptions.ConnectionError(error, request=response.request)
+        if not complete:
+            raw.close()
+        raw.release_conn()
+        response._content = self.decoded(response, body)
+        response._content_consumed = True
+
+    def decoded(self, response, body):
+        """
+        The body without the compression of its transfer, within the same
+        limit. The request asked for none, so this is an answer that did not
+        listen: gzip and deflate are undone, anything else is left as it is.
+        """
+        encoding = response.headers.get("Content-Encoding", "").strip().lower()
+        if encoding not in ("gzip", "x-gzip", "deflate"):
+            return body
+        # 47: zlib or gzip, told apart by the header of the stream; -15: a
+        # deflate stream without the header it should have, which some send
+        for wbits in (47, -15):
+            try:
+                return zlib.decompressobj(wbits).decompress(body, self.max_bytes)
+            except zlib.error:
+                continue
+        return body
 
     def build_connection_pool_key_attributes(self, request, verify, cert=None):
         host_params, pool_kwargs = super().build_connection_pool_key_attributes(
@@ -127,8 +265,15 @@ class PublicSession(requests.Session):
         adapter = adapter or PublicAdapter()
         self.mount("https://", adapter)
         self.mount("http://", adapter)
+        # The adapter reads up to a limit, which a compressed answer would
+        # meet in the middle of its stream: none is asked for
+        self.headers["Accept-Encoding"] = "identity"
 
     def send(self, request, **kwargs):
+        if ContactLookupService.out_of_time():
+            raise LookupTimeout(
+                f"Not requested, the lookup took too long: {request.url!r}"
+            )
         target = ContactLookupService.public_target(request.url)
         if target is None:
             raise NotPublicURL(
@@ -177,6 +322,8 @@ class ContactLookupService:
                 StringType.CIDR,
             ]:
                 return {"error": "Invalid domain or IP."}
+            if ContactLookupService.out_of_time():
+                return {"error": ContactLookupService.LOOKUP_TOOK_TOO_LONG}
 
             whois_data = whois.whois(domain)
             emails = whois_data.get("emails", [])
@@ -203,16 +350,12 @@ class ContactLookupService:
         whoisit that would still ask through another one is not asked at all.
         """
         if ContactLookupService.RDAP_SESSION is None:
-            # the settings of the adapter whoisit mounts on its own session:
-            # it waits and asks again when a registry answers that it is
-            # asked too often
-            theirs = whoisit.utils.create_session().get_adapter("https://")
+            # Without the retries whoisit gives the adapter of its own
+            # session. urllib3 makes them where nothing here bounds them: it
+            # reads the body of the answer it retries whole, and waits for as
+            # long as that answer says in Retry-After
             ContactLookupService.RDAP_SESSION = PublicSession(
-                PublicAdapter(
-                    max_retries=theirs.max_retries,
-                    pool_connections=theirs._pool_connections,
-                    pool_maxsize=theirs._pool_maxsize,
-                )
+                PublicAdapter(max_bytes=ContactLookupService.RDAP_MAX_BYTES)
             )
         session = ContactLookupService.RDAP_SESSION
         whoisit.utils._default_session["secure"] = session
@@ -232,6 +375,8 @@ class ContactLookupService:
         try:
             if str_type == None:
                 return {"error": "Invalid domaian, IP or ASN value."}
+            if ContactLookupService.out_of_time():
+                return {"error": ContactLookupService.LOOKUP_TOOK_TOO_LONG}
 
             res = {}
             # whoisit follows the redirects of a registry and, for a domain,
@@ -283,9 +428,19 @@ class ContactLookupService:
     # request goes to the address that was checked (see PublicAdapter), so a
     # name that changes its answer after the check (dns rebinding) gains
     # nothing
+    #
+    # SECURITYTXT_TIMEOUT bounds each wait of a socket, not a request: the
+    # whole of a lookup is bounded by its deadline (settings.LOOKUP_TIMEOUT),
+    # and the task that runs it by the time limits of celery
     SECURITYTXT_TIMEOUT = 10
     DNS_TIMEOUT = SECURITYTXT_TIMEOUT
     SECURITYTXT_MAX_BYTES = 64 * 1024
+    # An rdap answer or the list of registries, far below this
+    RDAP_MAX_BYTES = 1024 * 1024
+    # The addresses of a name that are tried, each for as long as a socket
+    # waits: a name may answer with as many as it likes
+    MAX_ADDRESSES = 3
+    LOOKUP_TOOK_TOO_LONG = "Not looked up: the lookup took too long."
     SECURITYTXT_PORTS = (80, 443)
     SECURITYTXT_REDIRECTS = (301, 302, 303, 307, 308)
     SECURITYTXT_REFUSED = (
@@ -296,16 +451,26 @@ class ContactLookupService:
     )
 
     @staticmethod
+    def out_of_time():
+        """
+        Whether the lookup that is running is past its deadline.
+        """
+        return lookup_deadline().remaining() <= 0
+
+    @staticmethod
     def resolve(hostname):
         """
-        The addresses of ``hostname``, waited for as long as the page itself:
-        getaddrinfo has no timeout of its own, and a resolver that does not
-        answer would hold the worker.
+        The addresses of ``hostname``, waited for as long as the page itself
+        and never past the deadline of the lookup: getaddrinfo has no timeout
+        of its own, and a resolver that does not answer would hold the worker.
         """
+        timeout = min(ContactLookupService.DNS_TIMEOUT, lookup_deadline().remaining())
+        if timeout <= 0:
+            raise ResolveTimeout()
         pool = ThreadPoolExecutor(max_workers=1)
         try:
             return pool.submit(socket.getaddrinfo, hostname, None).result(
-                timeout=ContactLookupService.DNS_TIMEOUT
+                timeout=timeout
             )
         finally:
             # a resolution still running is left to end on its own
@@ -314,8 +479,9 @@ class ContactLookupService:
     @staticmethod
     def public_addresses(hostname):
         """
-        The addresses the name resolves to, the IPv4 ones first, or none when
-        any of them is not a public one.
+        The addresses of the name to ask, the IPv4 ones first and no more
+        than MAX_ADDRESSES, or none when any address the name resolves to is
+        not a public one.
         """
         try:
             infos = ContactLookupService.resolve(hostname)
@@ -331,7 +497,10 @@ class ContactLookupService:
                 return []
             if address not in addresses:
                 addresses.append(address)
-        return [str(address) for address in sorted(addresses, key=lambda a: a.version)]
+        addresses.sort(key=lambda address: address.version)
+        return [
+            str(address) for address in addresses[: ContactLookupService.MAX_ADDRESSES]
+        ]
 
     @staticmethod
     def is_public_host(hostname):
@@ -429,9 +598,11 @@ class ContactLookupService:
         none. A redirect is followed one hop, to a target that passes the same
         checks: requests would otherwise follow it anywhere, checked or not.
         A first url that fails the checks is refused, not missing. Each hop
-        is resolved, checked and sent to the checked address by the session.
+        is resolved, checked and sent to the checked address by the session,
+        and its answer read up to SECURITYTXT_MAX_BYTES, a redirect as well.
         """
-        with PublicSession() as session:
+        adapter = PublicAdapter(max_bytes=ContactLookupService.SECURITYTXT_MAX_BYTES)
+        with PublicSession(adapter) as session:
             for hop in range(2):
                 try:
                     if ContactLookupService.written_url(url) is None:
@@ -474,10 +645,8 @@ class ContactLookupService:
                         continue
                     if response.status_code != 200:
                         return None
-                    body = response.raw.read(
-                        ContactLookupService.SECURITYTXT_MAX_BYTES,
-                        decode_content=True,
-                    )
+                    # read by the adapter, up to its limit
+                    body = response.content
                     try:
                         text = body.decode(
                             response.encoding or "utf-8", errors="replace"
@@ -514,6 +683,8 @@ class ContactLookupService:
             except SecurityTxtRefused as refused:
                 # Refused, not missing: the analyst is told why nothing came back
                 return {"error": str(refused)}
+            except LookupTimeout:
+                return {"error": ContactLookupService.LOOKUP_TOOK_TOO_LONG}
             if found is None:
                 return {"error": "No security.txt found."}
             # the url read, after a redirect, is the one shown
@@ -582,7 +753,12 @@ class ContactLookupService:
         Resuelve la dirección IP de un dominio.
         """
         try:
-            return socket.gethostbyname(domain)
+            # through the resolver that is waited for DNS_TIMEOUT and no
+            # more: gethostbyname waits as long as the system resolver does
+            for info in ContactLookupService.resolve(domain):
+                if info[0] == socket.AF_INET:
+                    return info[4][0]
+            raise socket.gaierror(f"No IPv4 address for {domain}")
 
         except Exception as e:
             logger.error(f"Error in resolving domain: {e}")
@@ -629,6 +805,20 @@ class ContactLookupService:
 
     @staticmethod
     def get_contact_info_external(url_ip_domain, scope=None):
+        """
+        The lookup of contact_info_external, as a whole, within the time a
+        lookup is given (settings.LOOKUP_TIMEOUT): every name it resolves and
+        every page it asks for is waited for what is left of it, and what is
+        still to be looked up when it is over is answered as not looked up.
+        """
+        token = LOOKUP_DEADLINE.set(Deadline(settings.LOOKUP_TIMEOUT))
+        try:
+            return ContactLookupService.contact_info_external(url_ip_domain, scope)
+        finally:
+            LOOKUP_DEADLINE.reset(token)
+
+    @staticmethod
+    def contact_info_external(url_ip_domain, scope=None):
         """
         Perform combined WHOIS, RDAP and security.txt lookup for a domain, IP or URL.
         scope: "internal" for Ngen data, "external" for whois/rdap data or None for both

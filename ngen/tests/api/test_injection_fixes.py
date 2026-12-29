@@ -14,6 +14,7 @@ from importlib import import_module
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from celery.exceptions import SoftTimeLimitExceeded
 from constance.signals import config_updated
 from django.apps import apps
 from django.core.management import call_command
@@ -30,7 +31,14 @@ from ngen import tasks
 from ngen.models import EmailMessage, User
 from ngen.models.common.parsing import StringType
 from ngen.models.common.permission import CustomPermissionSupport
-from ngen.services.contact_lookup import ContactLookupService, PublicSession
+from ngen.services.contact_lookup import (
+    LOOKUP_DEADLINE,
+    ContactLookupService,
+    Deadline,
+    LookupTimeout,
+    PublicSession,
+    ResolveTimeout,
+)
 from ngen.templatetags.ngen_tags import (
     EVENT_PLACEHOLDERS,
     PLACEHOLDER,
@@ -620,7 +628,8 @@ class TestContactLookup(APITestCase):
         self.assertEqual(len(asked), 1)
         request, kwargs = asked[0]
         self.assertEqual(request.url, "https://example.com/.well-known/security.txt")
-        self.assertEqual(kwargs["timeout"], 10)
+        # each wait of the socket, to connect and to read
+        self.assertEqual(kwargs["timeout"], (10, 10))
         self.assertTrue(kwargs["stream"])
         # sent to the address that was checked, under the name it was asked by
         self.assertEqual(request.public_address, "93.184.216.34")
@@ -795,7 +804,7 @@ class TestRdapLookup(TestCase):
     def answer(self, status_code, location=None):
         response = requests.Response()
         response.status_code = status_code
-        response.raw = io.BytesIO(b"{}")
+        response.raw = HTTPResponse(body=io.BytesIO(b"{}"), preload_content=False)
         if location:
             response.headers["Location"] = location
         return response
@@ -847,7 +856,9 @@ class TestRdapLookup(TestCase):
         if related:
             body["links"] = [{"rel": "related", "href": related}]
         response = self.answer(200)
-        response.raw = io.BytesIO(json.dumps(body).encode())
+        response.raw = HTTPResponse(
+            body=io.BytesIO(json.dumps(body).encode()), preload_content=False
+        )
         response.headers["Content-Type"] = "application/rdap+json"
         response.url = request.url
         return response
