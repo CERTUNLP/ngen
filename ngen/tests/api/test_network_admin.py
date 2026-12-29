@@ -23,15 +23,19 @@ from ngen.models import (
     Artifact,
     ArtifactRelation,
     Case,
+    CaseTemplate,
     Contact,
     Evidence,
     Event,
     Feed,
     Network,
     NetworkEntity,
+    Playbook,
     Priority,
+    Report,
     State,
     Taxonomy,
+    TaxonomyGroup,
     Tlp,
     User,
 )
@@ -859,6 +863,8 @@ class NetworkAdminTestCase(APITestCase):
             return found(self.client, self.url("network/"), **params)
 
         self.assertEqual(own(), {self.network.id, own_child.id})
+        # listed in a stable order
+        self.assertEqual(ordered(""), sorted([self.network.id, own_child.id]))
         # their own tree can be walked
         self.assertEqual(own(parent=self.network.id), {own_child.id})
         self.assertEqual(own(children=own_child.id), {self.network.id})
@@ -1371,25 +1377,274 @@ class NetworkAdminTestCase(APITestCase):
             self.assertNotIn("reporter", event)
             self.assertIn(f"{NETWORK_ADMIN}event/", event["url"])
 
-    def test_dashboard_is_not_scoped_for_a_user_who_can_list_every_event(self):
-        analyst = User.objects.create_user(
-            username="analyst", email="analyst@ngen.test", password="analyst"
+    def user_with(self, username, *codenames, group=None):
+        user = User.objects.create_user(
+            username=username, email=f"{username}@ngen.test", password=username
         )
-        analyst.user_permissions.add(
-            *Permission.objects.filter(codename__in=["view_dashboard", "view_event"])
+        permissions = Permission.objects.filter(
+            codename__in=codenames, content_type__app_label="ngen"
         )
-        client = self.client_for("analyst", "analyst")
-        events = self.dashboard(client, "events")
-        self.assertEqual(events.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(events.data["events"]), len(self.own_events) + 2)
-        # told as to an analyst: the reporter, links to the analyst endpoints
-        self.assertIn("reporter", events.data["events"][0])
-        self.assertIn("/api/event/", events.data["events"][0]["url"])
-        cases = self.dashboard(client, "cases")
-        counts = {c["uuid"]: c["events_count"] for c in cases.data["cases"]}
-        # every event of the shared case, counted by the serializer itself
-        self.assertEqual(counts[str(self.mixed_case.uuid)], 2)
-        self.assertIn("assigned", cases.data["cases"][0])
+        self.assertEqual(permissions.count(), len(codenames))
+        user.user_permissions.add(*permissions)
+        if group:
+            user.groups.add(Group.objects.get(name=group))
+        return self.client_for(username, username)
+
+    def assert_dashboard(self, client, events=None, cases=None, entities=None):
+        """
+        What each section of the dashboard tells: everything there is (True)
+        or the share of the user, which for someone who is a contact of no
+        network is nothing (False).
+        """
+        if events is not None:
+            data = self.dashboard(client, "events").data["events"]
+            self.assertEqual(len(data), len(self.own_events) + 2 if events else 0)
+            feeds = self.dashboard(client, "feeds").data
+            self.assertEqual(
+                feeds["total_events_count"], len(self.own_events) + 2 if events else 0
+            )
+            if events:
+                # told as to an analyst: the reporter, their endpoints
+                self.assertIn("reporter", data[0])
+                self.assertIn("/api/event/", data[0]["url"])
+        if cases is not None:
+            data = self.dashboard(client, "cases").data["cases"]
+            self.assertEqual(len(data), 3 if cases else 0)
+            if cases:
+                counts = {c["uuid"]: c["events_count"] for c in data}
+                # every event of the shared case, counted by the serializer
+                self.assertEqual(counts[str(self.mixed_case.uuid)], 2)
+                self.assertIn("assigned", data[0])
+                self.assertIn("/api/case/", data[0]["url"])
+        if entities is not None:
+            response = self.dashboard(client, "network_entities")
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            names = {e["name"] for e in response.data["network_entities"]}
+            if entities:
+                self.assertLessEqual({self.entity.name, self.other_entity.name}, names)
+            else:
+                self.assertEqual(names, set())
+
+    def test_each_section_of_the_dashboard_is_unscoped_by_its_own_permission(self):
+        # Listing every event does not give every case, nor every entity
+        # with the links to its networks
+        client = self.user_with("events", "view_dashboard", "view_event")
+        self.assert_dashboard(client, events=True, cases=False, entities=False)
+        client = self.user_with("cases", "view_dashboard", "view_case")
+        self.assert_dashboard(client, events=False, cases=True, entities=False)
+        # the entities come with their networks and the events of those
+        client = self.user_with(
+            "entities", "view_dashboard", "view_networkentity", "view_network"
+        )
+        self.assert_dashboard(client, events=False, cases=False, entities=False)
+        client = self.user_with(
+            "analyst",
+            "view_dashboard",
+            "view_event",
+            "view_case",
+            "view_networkentity",
+            "view_network",
+        )
+        self.assert_dashboard(client, events=True, cases=True, entities=True)
+
+    def test_dashboard_of_an_incident_responder(self):
+        # The shipped role lists events and cases, not entities nor networks:
+        # their dashboard tells no more than their endpoints do
+        client = self.user_with("responder", group="Incident Responder")
+        for path, expected in [
+            ("/api/event/", status.HTTP_200_OK),
+            ("/api/case/", status.HTTP_200_OK),
+            ("/api/entity/", status.HTTP_403_FORBIDDEN),
+            ("/api/network/", status.HTTP_403_FORBIDDEN),
+        ]:
+            self.assertEqual(client.get(path).status_code, expected, path)
+        self.assert_dashboard(client, events=True, cases=True, entities=False)
+        told = str(self.dashboard(client, "network_entities").data)
+        for secret in (self.entity.name, self.other_entity.name, "/network/"):
+            self.assertNotIn(secret, told)
+
+    def test_dashboard_of_a_network_admin_granted_every_event(self):
+        # Their share of each section, and when an administrator lets one
+        # list every event, only the events stop being their share
+        events = self.dashboard(self.client, "events").data["events"]
+        self.assertEqual(len(events), len(self.own_events))
+        self.assertIn(f"{NETWORK_ADMIN}event/", events[0]["url"])
+
+        self.user.user_permissions.add(Permission.objects.get(codename="view_event"))
+        events = self.dashboard(self.client, "events").data["events"]
+        self.assertEqual(len(events), len(self.own_events) + 2)
+        cases = self.dashboard(self.client, "cases").data["cases"]
+        self.assertEqual(
+            sorted(c["uuid"] for c in cases),
+            sorted([str(self.own_case.uuid), str(self.mixed_case.uuid)]),
+        )
+        for case in cases:
+            self.assertIn(f"{NETWORK_ADMIN}case/", case["url"])
+            self.assertNotIn("assigned", case)
+        entities = self.dashboard(self.client, "network_entities").data
+        self.assertEqual(
+            [e["name"] for e in entities["network_entities"]], [self.entity.name]
+        )
+        self.assertIn(
+            f"{NETWORK_ADMIN}networkentity/", entities["network_entities"][0]["url"]
+        )
+
+    # The browsable api
+
+    def html(self, path):
+        response = self.client.get(path, HTTP_ACCEPT="text/html")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, path)
+        self.assertIn("text/html", response["Content-Type"])
+        return response.content.decode()
+
+    def test_the_filter_forms_of_the_browsable_api_list_only_what_is_theirs(self):
+        # The page of a list comes with the form of its filters, and a
+        # filter by a related object lists the objects to choose from
+        playbook = Playbook.objects.create(name="Playbook of the analysts")
+        playbook.taxonomy.add(Taxonomy.objects.get(slug="copyright"))
+        group = TaxonomyGroup.objects.create(name="Group of the analysts")
+        foreign = [
+            self.other_contact.username,
+            self.other_contact.name,
+            self.other_entity.name,
+            playbook.name,
+            group.name,
+        ]
+        # of the fixtures, none of them theirs
+        foreign += list(
+            Contact.objects.exclude(pk=self.contact.pk).values_list(
+                "username", flat=True
+            )
+        )
+        foreign += list(
+            NetworkEntity.objects.exclude(pk=self.entity.pk).values_list(
+                "name", flat=True
+            )
+        )
+        pages = {
+            path: self.html(path)
+            for path in [
+                self.url("network/"),
+                self.url("networkentity/"),
+                self.url("contact/"),
+                self.url("event/"),
+                self.url("case/"),
+                self.url("evidence/"),
+                "/api/taxonomy/",
+            ]
+        }
+        for path, page in pages.items():
+            for secret in foreign:
+                with self.subTest(path=path, secret=secret):
+                    self.assertNotIn(secret, page)
+        # the form is there, with what is theirs to choose from
+        networks = pages[self.url("network/")]
+        self.assertIn(f"{self.contact.username} (", networks)
+        self.assertIn(self.entity.name, networks)
+        self.assertIn("Network entity", networks)
+        # and for whoever may list them, the choices are all there
+        admin = self.client_for("ngen", "ngen")
+        page = admin.get("/api/taxonomy/", HTTP_ACCEPT="text/html").content.decode()
+        self.assertIn(playbook.name, page)
+        self.assertIn(group.name, page)
+        page = admin.get("/api/network/", HTTP_ACCEPT="text/html").content.decode()
+        self.assertIn(self.other_contact.username, page)
+        self.assertIn(self.other_entity.name, page)
+
+    def test_filters_by_a_related_object_take_only_what_is_theirs(self):
+        # What is not among the choices is refused as a value that does not
+        # exist, whether it does or not
+        refused = [
+            ("network/", {"contacts": self.other_contact.id}),
+            ("network/", {"contacts": 987654}),
+            ("network/", {"network_entity": self.other_entity.id}),
+            ("network/", {"network_entity": 987654}),
+            ("event/", {"case": self.other_case.id}),
+            ("event/", {"case": 987654}),
+        ]
+        for path, params in refused:
+            with self.subTest(path=path, params=params):
+                response = self.client.get(self.url(path), params)
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        accepted = [
+            ("network/", {"contacts": self.contact.id}, 1),
+            ("network/", {"network_entity": self.entity.id}, 1),
+            ("event/", {"case": self.mixed_case.id}, 1),
+            ("event/", {"case": self.own_case.id}, 2),
+            ("event/", {"case__isnull": "true"}, 0),
+        ]
+        for path, params, count in accepted:
+            with self.subTest(path=path, params=params):
+                response = self.client.get(self.url(path), params)
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                self.assertEqual(response.data["count"], count)
+        playbook = Playbook.objects.create(name="Playbook of the analysts")
+        response = self.client.get("/api/taxonomy/", {"playbooks": playbook.id})
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_no_filter_by_template_nor_ordering_by_the_checks_of_a_contact(self):
+        # Which case templates apply to their events, and whether a contact
+        # was checked, are not theirs to know: neither is there to use
+        template = CaseTemplate.objects.create(
+            cidr="10.10.0.0/16",
+            event_taxonomy=Taxonomy.objects.get(slug="copyright"),
+            event_feed=Feed.objects.get(slug="csirtamericas"),
+            case_tlp=Tlp.objects.get(slug="green"),
+            case_state=State.objects.get(slug="initial"),
+            case_priority=Priority.objects.get(slug="high"),
+        )
+        total = self.client.get(self.url("event/")).data["count"]
+        for template_id in (template.id, 987654):
+            response = self.client.get(self.url("event/"), {"template_id": template_id})
+            self.assertEqual(response.data["count"], total)
+        admin = self.client_for("ngen", "ngen")
+        self.assertEqual(
+            admin.get("/api/event/", {"template_id": 987654}).data["count"], 0
+        )
+
+        self.network.contacts.add(self.other_contact)
+        default = [
+            r["url"] for r in self.client.get(self.url("contact/")).data["results"]
+        ]
+        self.assertEqual(len(default), 2)
+        for ordering in (
+            "last_check",
+            "-last_check",
+            "last_check__confirmed",
+            "-last_check__confirmed",
+        ):
+            with self.subTest(ordering=ordering):
+                response = self.client.get(self.url("contact/"), {"ordering": ordering})
+                self.assertEqual([r["url"] for r in response.data["results"]], default)
+
+    def test_what_a_taxonomy_links_to_is_not_theirs_to_read(self):
+        # The detail of a taxonomy links to its audit log, reports, playbooks
+        # and group. That they see the links is fine; what is behind is not
+        taxonomy = Taxonomy.objects.get(slug="copyright")
+        playbook = Playbook.objects.create(name="Playbook of the analysts")
+        playbook.taxonomy.add(taxonomy)
+        Report.objects.get_or_create(
+            taxonomy=taxonomy, lang="en", defaults={"problem": "A problem"}
+        )
+        # update(): the group of a taxonomy in a tree is not changed by save()
+        group = TaxonomyGroup.objects.create(name="Group of the analysts")
+        Taxonomy.objects.filter(pk=taxonomy.pk).update(group=group)
+
+        detail = self.client.get(f"/api/taxonomy/{taxonomy.id}/")
+        self.assertEqual(detail.status_code, status.HTTP_200_OK)
+        links = {
+            "history": detail.data["history"],
+            "reports": detail.data["reports"],
+            "playbooks": detail.data["playbooks"],
+            "group": [detail.data["group"]],
+        }
+        for field, targets in links.items():
+            self.assertTrue(targets and all(targets), field)
+            for link in targets:
+                with self.subTest(field=field, link=link):
+                    self.assertEqual(
+                        self.client.get(link).status_code, status.HTTP_403_FORBIDDEN
+                    )
 
 
 class NetworkAdminGroupMigrationTestCase(TestCase):
