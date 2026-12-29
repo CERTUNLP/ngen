@@ -92,9 +92,13 @@ class NetworkAdminNetworkViewSet(NetworkViewSet):
         count of contacts grows with the children, those of other contacts
         included, and ordering by it would tell them.
         """
-        return models.Network.objects.annotate(
-            contact_count=Count("contacts", distinct=True)
-        ).filter(pk__in=models.Network.objects.of_user(self.request.user))
+        return (
+            models.Network.objects.annotate(
+                contact_count=Count("contacts", distinct=True)
+            )
+            .filter(pk__in=models.Network.objects.of_user(self.request.user))
+            .order_by("pk")
+        )
 
 
 class NetworkEntityViewSet(viewsets.ModelViewSet):
@@ -179,6 +183,10 @@ class ContactViewSet(viewsets.ModelViewSet):
 class NetworkAdminContactViewSet(ContactViewSet):
     serializer_class = serializers.NetworkAdminContactSerializer
     filterset_class = NetworkAdminContactFilter
+    # Not by the checks of the contact, which their serializer leaves out
+    ordering_fields = [
+        f for f in ContactViewSet.ordering_fields if not f.startswith("last_check")
+    ]
     permission_classes = [CustomMethodApiViewPermission]
     required_permissions = {
         "GET": ["ngen.view_contact_network_admin"],

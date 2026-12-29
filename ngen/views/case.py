@@ -56,9 +56,13 @@ class NetworkAdminEvidenceViewSet(EvidenceViewSet):
         )
         cases = network_admin_cases(user).values_list("id", flat=True)
         return (
-            queryset.filter(content_type=event_ct, object_id__in=events)
-            | queryset.filter(content_type=case_ct, object_id__in=cases)
-        ).distinct()
+            (
+                queryset.filter(content_type=event_ct, object_id__in=events)
+                | queryset.filter(content_type=case_ct, object_id__in=cases)
+            )
+            .distinct()
+            .order_by("pk")
+        )
 
 
 class EventViewSet(BaseCommunicationChannelsViewSet):
