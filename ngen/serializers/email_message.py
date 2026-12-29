@@ -35,6 +35,10 @@ class EmailMessageListSerializer(serializers.ModelSerializer):
             "has_error",
         ]
 
+        # The files of a message are placed by ngen (an export, an inbound
+        # mail): a path taken from the api would be read by the worker as is
+        read_only_fields = ["attachments", "size", "retried", "retry_count"]
+
     def get_has_error(self, obj):
         return bool(obj.last_error)
 
@@ -51,4 +55,7 @@ class EmailMessageSerializer(EmailMessageListSerializer):
             "body",
             "body_html",
             "last_error",
+        ]
+        read_only_fields = EmailMessageListSerializer.Meta.read_only_fields + [
+            "last_error"
         ]

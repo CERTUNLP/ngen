@@ -4,6 +4,7 @@ import logging
 import traceback
 from os import path
 from celery import shared_task
+from celery.exceptions import SoftTimeLimitExceeded
 from django_celery_beat.models import PeriodicTask
 from django.db import DatabaseError, connection, transaction
 from django.db.models import F, Min, DateTimeField, ExpressionWrapper, DurationField
@@ -371,14 +372,48 @@ def enrich_artifact(artifact_id):
                     jobs.remove(job)
 
 
-@shared_task(bind=True)
+def attachment_path(name):
+    """
+    The file of an attachment, which has to live under MEDIA_ROOT: the name is
+    stored with the message, and a message is data that reached the database
+    through the api or an inbound mail.
+    """
+    root = path.realpath(settings.MEDIA_ROOT)
+    candidate = path.realpath(path.join(root, str(name)))
+    if path.commonpath([root, candidate]) != root:
+        raise ValueError("attachment outside of the media root")
+    return candidate
+
+
+@shared_task(
+    bind=True,
+    soft_time_limit=settings.LOOKUP_SOFT_TIME_LIMIT,
+    time_limit=settings.LOOKUP_TIME_LIMIT,
+)
 def whois_lookup(self, ip_or_domain, scope=None):
     """
     Tarea de Celery para hacer una búsqueda WHOIS.
+
+    The lookup asks hosts that the user named and bounds its own time
+    (settings.LOOKUP_TIMEOUT), but not every wait is its own to cut short:
+    the whois servers, the headers of an answer, the lines that frame a
+    chunked body. Past the soft limit celery interrupts the wait that is
+    going on. The part of the lookup that was waiting answers with an error,
+    and the rest, past the time of the lookup by then, is not looked up: the
+    task ends with what it has. If nothing ends it, past the hard limit
+    celery kills the process, so that no answer holds a worker for good.
+
+    These limits are the ones of this task: a lookup run by calling it as a
+    function, as the communication of an event to its affected contacts
+    does, only has the time the lookup bounds by itself.
     """
-    whois_data = ContactLookupService.get_contact_info_external(
-        ip_or_domain, scope=scope
-    )
+    try:
+        whois_data = ContactLookupService.get_contact_info_external(
+            ip_or_domain, scope=scope
+        )
+    except SoftTimeLimitExceeded:
+        logger.warning(f"Lookup of {ip_or_domain!r} stopped: it took too long")
+        raise
     try:
         return whois_data
     except Exception as e:
@@ -695,7 +730,7 @@ def async_send_email(self, email_message_id: int):
         email.extra_headers = headers
 
         for attachment in email_message.attachments:
-            with open(path.join(settings.MEDIA_ROOT, attachment["file"]), "rb") as file:
+            with open(attachment_path(attachment["file"]), "rb") as file:
                 email.attach(attachment["name"], file.read())
 
         message_bytes = email.message().as_bytes()
