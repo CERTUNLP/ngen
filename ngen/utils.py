@@ -1,5 +1,5 @@
 import re
-from urllib.parse import unquote, urlsplit, urlunsplit
+from urllib.parse import unquote
 
 import magic
 from constance import settings, config
@@ -39,28 +39,24 @@ def mask_query_secrets(query):
 def mask_url_credentials(url):
     """
     The url with its password, if it has one, masked, in the userinfo and in
-    the query. Parsed as a url rather than matched, so a password with an "@"
-    in it is masked whole.
+    the query. Only those two stretches are rewritten, in place: the rest of
+    the url, a list of hosts or anything a parser would refuse or tidy up
+    included, is left as it was written. The userinfo ends at the last "@"
+    of the authority, so a password with an "@" in it is masked whole.
     """
-    try:
-        parts = urlsplit(url)
-    except ValueError:
+    scheme, separator, rest = url.partition("://")
+    if not separator:
         return url
-    netloc = parts.netloc
-    if parts.password is not None:
-        host = parts.hostname or ""
-        if ":" in host:
-            host = f"[{host}]"
-        netloc = f"{parts.username or ''}:{MASK}@{host}"
-        try:
-            if parts.port is not None:
-                netloc += f":{parts.port}"
-        except ValueError:
-            pass
-    query = mask_query_secrets(parts.query)
-    if netloc == parts.netloc and query == parts.query:
-        return url
-    return urlunsplit(parts._replace(netloc=netloc, query=query))
+    end = min((rest.index(mark) for mark in "/?#" if mark in rest), default=len(rest))
+    authority, rest = rest[:end], rest[end:]
+    userinfo, at, host = authority.rpartition("@")
+    user, colon, _ = userinfo.partition(":")
+    if at and colon:
+        authority = f"{user}:{MASK}@{host}"
+    rest, hash_mark, fragment = rest.partition("#")
+    path, question_mark, query = rest.partition("?")
+    query = mask_query_secrets(query)
+    return f"{scheme}://{authority}{path}{question_mark}{query}{hash_mark}{fragment}"
 
 
 def mask_secrets(value):
