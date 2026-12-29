@@ -50,9 +50,17 @@ const AuditModal = ({ show, onHide, modelName, objectId }) => {
       return Object.entries(parsed).map(([field, values]) => (
         <div key={field} className="text-start">
           <strong>{field}:</strong>{" "}
-          <span className="text-muted">{renderValue(values[0])}</span>
-          {" → "}
-          <span>{renderValue(values[1])}</span>
+          {values?.type === "m2m" ? (
+            <span>
+              {values.operation}: {(values.objects || []).join(", ")}
+            </span>
+          ) : (
+            <>
+              <span className="text-muted">{renderValue(values[0])}</span>
+              {" → "}
+              <span>{renderValue(values[1])}</span>
+            </>
+          )}
         </div>
       ));
     } catch {
