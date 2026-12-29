@@ -4,6 +4,7 @@ import logging
 import traceback
 from os import path
 from celery import shared_task
+from celery.exceptions import SoftTimeLimitExceeded
 from django_celery_beat.models import PeriodicTask
 from django.db import DatabaseError, connection, transaction
 from django.db.models import F, Min, DateTimeField, ExpressionWrapper, DurationField
@@ -384,14 +385,35 @@ def attachment_path(name):
     return candidate
 
 
-@shared_task(bind=True)
+@shared_task(
+    bind=True,
+    soft_time_limit=settings.LOOKUP_SOFT_TIME_LIMIT,
+    time_limit=settings.LOOKUP_TIME_LIMIT,
+)
 def whois_lookup(self, ip_or_domain, scope=None):
     """
     Tarea de Celery para hacer una búsqueda WHOIS.
+
+    The lookup asks hosts that the user named and bounds its own time
+    (settings.LOOKUP_TIMEOUT), but not every wait is its own to cut short:
+    the whois servers, the headers of an answer, the lines that frame a
+    chunked body. Past the soft limit celery interrupts the wait that is
+    going on. The part of the lookup that was waiting answers with an error,
+    and the rest, past the time of the lookup by then, is not looked up: the
+    task ends with what it has. If nothing ends it, past the hard limit
+    celery kills the process, so that no answer holds a worker for good.
+
+    These limits are the ones of this task: a lookup run by calling it as a
+    function, as the communication of an event to its affected contacts
+    does, only has the time the lookup bounds by itself.
     """
-    whois_data = ContactLookupService.get_contact_info_external(
-        ip_or_domain, scope=scope
-    )
+    try:
+        whois_data = ContactLookupService.get_contact_info_external(
+            ip_or_domain, scope=scope
+        )
+    except SoftTimeLimitExceeded:
+        logger.warning(f"Lookup of {ip_or_domain!r} stopped: it took too long")
+        raise
     try:
         return whois_data
     except Exception as e:

@@ -8,6 +8,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import tempfile
 import time
 from importlib import import_module
@@ -786,6 +787,146 @@ class TestContactLookup(APITestCase):
         result, _ = self.lookup((200, {}, page))
         self.assertEqual(result["abuse_emails"], ["abuse@example.com"])
         self.assertEqual(len(result["raw"]), 64 * 1024)
+
+    def test_the_address_of_a_domain_is_resolved_within_the_dns_timeout(self):
+        # gethostbyname waited as long as the system resolver did
+        def stall(*args):
+            time.sleep(0.5)
+            return self.PUBLIC
+
+        with patch(
+            "ngen.services.contact_lookup.socket.getaddrinfo", side_effect=stall
+        ), patch.object(ContactLookupService, "DNS_TIMEOUT", 0.05):
+            started = time.monotonic()
+            with self.assertRaises(ResolveTimeout), self.assertLogs(
+                "ngen.services.contact_lookup", "ERROR"
+            ):
+                ContactLookupService.resolve_ip("slow.test")
+            self.assertLess(time.monotonic() - started, 0.4)
+        both = [(10, 1, 6, "", ("2606:4700:4700::1111", 0, 0, 0))] + self.PUBLIC
+        with patch(
+            "ngen.services.contact_lookup.socket.getaddrinfo", return_value=both
+        ):
+            # the IPv4 one, as gethostbyname answered
+            self.assertEqual(ContactLookupService.resolve_ip("example.com"), "93.184.216.34")
+        with patch(
+            "ngen.services.contact_lookup.socket.getaddrinfo", return_value=both[:1]
+        ), self.assertRaises(socket.gaierror), self.assertLogs(
+            "ngen.services.contact_lookup", "ERROR"
+        ):
+            ContactLookupService.resolve_ip("six.example.com")
+
+    def test_a_name_is_asked_at_three_of_its_addresses_at_most(self):
+        def answer(*addresses):
+            return [(2, 1, 6, "", (address, 0)) for address in addresses]
+
+        many = [f"93.184.216.{last}" for last in range(1, 9)]
+        with patch(
+            "ngen.services.contact_lookup.socket.getaddrinfo",
+            return_value=answer(*many),
+        ):
+            self.assertEqual(ContactLookupService.public_addresses("many.test"), many[:3])
+        # every address is checked, the ones that are not tried as well
+        with patch(
+            "ngen.services.contact_lookup.socket.getaddrinfo",
+            return_value=answer(*many, "10.0.0.1"),
+        ):
+            self.assertEqual(ContactLookupService.public_addresses("many.test"), [])
+
+    def test_a_lookup_that_is_out_of_time_asks_nothing_more(self):
+        token = LOOKUP_DEADLINE.set(Deadline(0))
+        self.addCleanup(LOOKUP_DEADLINE.reset, token)
+        too_long = {"error": ContactLookupService.LOOKUP_TOOK_TOO_LONG}
+        with patch(
+            "ngen.services.contact_lookup.socket.getaddrinfo", return_value=self.PUBLIC
+        ) as resolve, patch(
+            "requests.adapters.HTTPAdapter.send"
+        ) as send, patch("ngen.services.contact_lookup.whois.whois") as whois, patch(
+            "ngen.services.contact_lookup.whoisit"
+        ) as rdap:
+            self.assertEqual(
+                ContactLookupService.whois_lookup("example.com", StringType.DOMAIN),
+                too_long,
+            )
+            self.assertEqual(
+                ContactLookupService.rdap_lookup("example.com", StringType.DOMAIN),
+                too_long,
+            )
+            self.assertEqual(
+                ContactLookupService.securitytxt_lookup("example.com", "DOMAIN"),
+                too_long,
+            )
+            with PublicSession() as session, self.assertRaises(LookupTimeout):
+                session.get("https://example.com/")
+        whois.assert_not_called()
+        rdap.domain.assert_not_called()
+        send.assert_not_called()
+        resolve.assert_not_called()
+
+    def test_each_lookup_gets_its_own_deadline(self):
+        seen = []
+
+        def lookup(url_ip_domain, scope=None):
+            seen.append(LOOKUP_DEADLINE.get())
+            return {}
+
+        with patch.object(
+            ContactLookupService, "contact_info_external", side_effect=lookup
+        ), override_settings(LOOKUP_TIMEOUT=7):
+            ContactLookupService.get_contact_info_external("example.com")
+            ContactLookupService.get_contact_info_external("example.com")
+        self.assertIsNot(seen[0], seen[1])
+        for deadline in seen:
+            self.assertLessEqual(deadline.remaining(), 7)
+            self.assertGreater(deadline.remaining(), 6)
+        # and none is left behind for whatever runs next
+        self.assertIsNone(LOOKUP_DEADLINE.get())
+
+    def test_the_task_of_a_lookup_has_time_limits(self):
+        # the last bound, for the waits that the lookup cannot cut itself
+        task = tasks.whois_lookup
+        self.assertEqual(task.soft_time_limit, settings.LOOKUP_SOFT_TIME_LIMIT)
+        self.assertEqual(task.time_limit, settings.LOOKUP_TIME_LIMIT)
+        self.assertGreater(settings.LOOKUP_SOFT_TIME_LIMIT, settings.LOOKUP_TIMEOUT)
+        self.assertGreater(settings.LOOKUP_TIME_LIMIT, settings.LOOKUP_SOFT_TIME_LIMIT)
+        # an interruption that nothing in the lookup answers for is a task
+        # that failed
+        with patch.object(
+            ContactLookupService,
+            "get_contact_info_external",
+            side_effect=SoftTimeLimitExceeded(),
+        ), self.assertLogs("ngen.tasks", "WARNING") as logs:
+            with self.assertRaises(SoftTimeLimitExceeded):
+                tasks.whois_lookup.run("example.com")
+        self.assertIn("example.com", logs.output[0])
+
+    def test_a_lookup_interrupted_by_celery_ends_with_what_it_has(self):
+        # celery interrupts the wait that is going on, here the one for a
+        # whois server, long after the time of the lookup is over: that part
+        # answers with an error and nothing else is asked
+        def interrupted(domain):
+            time.sleep(0.1)
+            raise SoftTimeLimitExceeded()
+
+        too_long = {"error": ContactLookupService.LOOKUP_TOOK_TOO_LONG}
+        with override_settings(LOOKUP_TIMEOUT=0.05), patch(
+            "ngen.services.contact_lookup.whois.whois", side_effect=interrupted
+        ) as whois, patch(
+            "ngen.services.contact_lookup.socket.getaddrinfo", return_value=self.PUBLIC
+        ) as resolve, patch(
+            "requests.adapters.HTTPAdapter.send"
+        ) as send, self.assertLogs("ngen.services.contact_lookup", "ERROR"):
+            result = tasks.whois_lookup.run("example.com", scope="external")
+        self.assertEqual(whois.call_count, 1)
+        data = result["original"]["data"]
+        self.assertIn("error", data["whois"])
+        self.assertEqual(data["rdap"], too_long)
+        self.assertEqual(data["securitytxt"], too_long)
+        self.assertEqual(result["hostname"]["data"]["whois"], too_long)
+        self.assertNotIn("solved_domain", result)
+        send.assert_not_called()
+        resolve.assert_not_called()
+
 
 class TestRdapLookup(TestCase):
     """
