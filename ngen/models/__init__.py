@@ -2,6 +2,7 @@ import json
 
 from auditlog.registry import auditlog
 from django.apps import apps
+from django.contrib.auth.models import Group
 
 from .tag import *  # noqa: F401
 from .administration import *  # noqa: F401
@@ -80,6 +81,10 @@ auditlog.register(
     # a grant is a change of the user as much as a flag is
     m2m_fields={"groups", "user_permissions"},
 )
+
+# What a group gives is what its members hold: a permission added to a group
+# or taken from it is a grant as much as the ones logged for a user above
+auditlog.register(Group, m2m_fields={"permissions"})
 
 from ngen.models.tag import TaggedObject
 
