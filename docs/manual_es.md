@@ -363,7 +363,7 @@ Permite definir parámetros globales del sistema, por ejemplo el idioma, la dire
 
 Permite visualizar la información del usuario logueado, así como cambiar su contraseña  y acceder a la API key. Se debe tener en cuenta que quien posea la API key de un usuario tendrá acceso a los mismos permisos que él.  
 
-Al cambiar la contraseña, propia o de otro usuario, se cierran las demás sesiones abiertas de esa cuenta: sus tokens de renovación (refresh tokens) quedan revocados y esas sesiones deben volver a iniciar. Un token de acceso (access token) ya emitido sigue sirviendo hasta que vence, 5 minutos por defecto (variable `JWT_ACCESS_TOKEN_LIFETIME`). La API key no cambia con la contraseña.
+Al cambiar la contraseña de una cuenta, o al desactivarla, se cierran sus sesiones abiertas: sus tokens de renovación (refresh tokens) quedan revocados y esas sesiones deben volver a iniciar. Solo se conserva la sesión desde la que se hizo el cambio, cuando es el propio usuario quien cambia su contraseña. Un token de acceso (access token) ya emitido sigue sirviendo hasta que vence, 5 minutos por defecto (variable `JWT_ACCESS_TOKEN_LIFETIME`). La API key no cambia con la contraseña.
 
 
 [^1]:  Artefactos: son todos los observables asociados a un potencial incidente de ciberseguridad como por ejemplo hashes, IPs, dominios, etc.
