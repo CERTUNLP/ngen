@@ -1,6 +1,7 @@
 import uuid
 from datetime import timedelta
 from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 from django.db import models
 from django.utils import timezone
 from django.utils.translation import gettext_lazy
@@ -247,6 +248,29 @@ class Contact(AuditModelMixin, PriorityModelMixin, ValidationModelMixin):
 
     def __str__(self):
         return "%s (%s)" % (self.username, self.role)
+
+    def clean(self):
+        """
+        An email contact is loaded only with an address that django's own
+        validator takes: the one the lookup by email applies to what it is
+        asked, and the one the form of the frontend mirrors. It is checked
+        when the contact is new or when its address or its type change, so a
+        contact that was loaded before with something else can still be saved
+        for another reason until it is corrected.
+        """
+        super().clean()
+        if self.type != self.TYPE.email or not self.username:
+            return
+        try:
+            validate_email(self.username)
+        except ValidationError as error:
+            if self.pk and (
+                Contact.objects.filter(
+                    pk=self.pk, username=self.username, type=self.type
+                ).exists()
+            ):
+                return
+            raise ValidationError({"username": error})
 
     class Meta:
         db_table = "contact"
