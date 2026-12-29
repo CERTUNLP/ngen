@@ -4,13 +4,13 @@ Dashboard Presenter
 
 from datetime import datetime, timedelta
 
-from django.db.models import Count, Q
+from django.db.models import Count, Prefetch, Q
 from django.utils import timezone
 
 from ngen.models.administration import Feed
 from ngen.models.auth import User
 from ngen.models.case import Case, Event
-from ngen.models.constituency import NetworkEntity
+from ngen.models.constituency import Network, NetworkEntity
 
 
 class DashboardPresenter:
@@ -19,6 +19,8 @@ class DashboardPresenter:
     """
 
     QUERY_LIMIT = 10
+    # Whether the data is the user's share of it, serialized for a network admin
+    scoped = False
 
     def __init__(self, request):
         self.request = request
@@ -179,25 +181,48 @@ class NetworkAdminDashboardPresenter(DashboardPresenter):
     Presenter to organize Network Admin Dashboard logic.
     """
 
+    scoped = True
+
     def get_events(self):
+        # distinct: the join with the contacts repeats an event for every
+        # contact of its network that belongs to the user
         return (
-            super().get_events().filter(network__contacts__users=self.get_current_user())
+            super()
+            .get_events()
+            .filter(network__contacts__users=self.get_current_user())
+            .distinct()
         )
 
     def get_cases(self):
+        user = self.get_current_user()
         return (
             super()
             .get_cases()
-            .filter(events__network__contacts__users=self.get_current_user())
+            .filter(events__network__contacts__users=user)
+            # the count of events of a shared case is the count of theirs
+            .annotate(
+                events_count=Count(
+                    "events",
+                    filter=Q(events__network__contacts__users=user),
+                    distinct=True,
+                )
+            )
+            .distinct()
         )
 
     def get_network_entities(self):
         """
-        Get Network Entities with their networks prefetched.
+        Get the Network Entities of the user with only their networks
+        prefetched: an entity may also hold networks of other contacts.
         """
         if not self.network_entities:
+            user = self.get_current_user()
             self.network_entities = (
-                NetworkEntity.objects.prefetch_related("networks")
-                .filter(networks__contacts__users=self.get_current_user())
+                NetworkEntity.objects.prefetch_related(
+                    Prefetch("networks", queryset=Network.objects.of_user(user))
+                )
+                .filter(networks__contacts__users=user)
                 .distinct()
             )
+
+        return self.network_entities

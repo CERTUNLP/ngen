@@ -15,17 +15,26 @@ class DashboardView(APIView):
 
     permission_classes = [CustomApiViewPermission]
     required_permissions = ["ngen.view_dashboard"]
+    # What lifts the scope of the view: the permissions to list everything it
+    # tells. Each view names its own, since holding one of them (the events)
+    # says nothing about the rest (the cases, the entities and their networks)
+    unscoped_permissions = ["ngen.view_event"]
 
     def __init__(self):
         self.dashboard_presenter = None
 
     def _get_presenter(self, request):
         """
-        Get the presenter. Network admin users get a scoped presenter
-        that filters data to their associated contacts/networks.
+        Get the presenter. Users who cannot list everything the view tells
+        get a scoped presenter that filters data to their associated
+        contacts/networks, as a network admin does.
         """
         user = request.user
-        if user.is_superuser or user.is_staff:
+        if (
+            user.is_superuser
+            or user.is_staff
+            or all(user.has_perm(perm) for perm in self.unscoped_permissions)
+        ):
             return DashboardPresenter(request)
         return NetworkAdminDashboardPresenter(request)
 

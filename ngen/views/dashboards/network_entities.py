@@ -1,6 +1,9 @@
 from rest_framework.response import Response
 
-from ngen.serializers.dashboard import NetworkEntityDashboardSerializer
+from ngen.serializers.dashboard import (
+    NetworkAdminNetworkEntityDashboardSerializer,
+    NetworkEntityDashboardSerializer,
+)
 from ngen.views.dashboards.dashboard import DashboardView
 
 
@@ -8,6 +11,13 @@ class DashboardNetworkEntitiesView(DashboardView):
     """
     APIView for the dashboard network entities.
     """
+
+    # the entities, the links to their networks and the events of those
+    unscoped_permissions = [
+        "ngen.view_networkentity",
+        "ngen.view_network",
+        "ngen.view_event",
+    ]
 
     def get(self, request):
         """
@@ -18,7 +28,12 @@ class DashboardNetworkEntitiesView(DashboardView):
         if response.status_code != 200:
             return response
 
-        serialized_data = NetworkEntityDashboardSerializer(
+        serializer_class = (
+            NetworkAdminNetworkEntityDashboardSerializer
+            if self.dashboard_presenter.scoped
+            else NetworkEntityDashboardSerializer
+        )
+        serialized_data = serializer_class(
             {
                 "date_from": self.dashboard_presenter.get_date_from(),
                 "date_to": self.dashboard_presenter.get_date_to(),
