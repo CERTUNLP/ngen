@@ -1517,6 +1517,49 @@ class TestGroupAdministration(APITestCase):
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(sorted(self.held()), ["change_group", "view_group"])
 
+    def test_the_permissions_of_a_group_are_logged(self):
+        # What is added to a group, or taken from it, is granted to or taken
+        # from its members: it is in the audit log as the grants of a user are
+        from django.contrib.contenttypes.models import ContentType
+
+        granted = Permission.objects.get(codename="change_constance")
+        page = f"/api/groups/{self.group.pk}/"
+        entries = LogEntry.objects.filter(
+            content_type=ContentType.objects.get_for_model(Group),
+            object_pk=str(self.group.pk),
+        )
+        before = entries.count()
+        client = client_for(self.superuser)
+        response = client.patch(
+            page,
+            {"permissions": self.urls(*self.held(), "change_constance")},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        logged = list(entries.order_by("pk"))[before:]
+        self.assertEqual(len(logged), 1)
+        added = json.loads(logged[0].changes)["permissions"]
+        self.assertEqual(added["operation"], "add")
+        self.assertEqual(added["objects"], [str(granted)])
+        self.assertEqual(logged[0].actor, self.superuser)
+
+        response = client.patch(
+            page, {"permissions": self.urls("view_group")}, format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        logged = list(entries.order_by("pk"))[before + 1 :]
+        self.assertEqual(len(logged), 1)
+        taken = json.loads(logged[0].changes)["permissions"]
+        self.assertEqual(taken["operation"], "delete")
+        self.assertNotIn(
+            str(Permission.objects.get(codename="view_group")), taken["objects"]
+        )
+        self.assertIn(str(granted), taken["objects"])
+        # and it is read through the api of the audit log
+        listed = client.get("/api/audit/", {"content_type__model": "group"})
+        self.assertEqual(listed.status_code, 200, listed.data)
+        self.assertGreaterEqual(listed.data["count"], 2)
+
     def test_a_group_of_another_or_a_new_one_follows_the_rule_too(self):
         other = Group.objects.create(name="Elsewhere")
         response = self.client.patch(
@@ -1926,6 +1969,50 @@ class TestEnvironmentSecrets(SimpleTestCase):
         self.assertEqual(
             mask_secrets("redis://one:6379,redis://u:p@a,b@two:6379"),
             "redis://one:6379,redis://u:******@two:6379",
+        )
+
+    def test_secrets_in_the_query_of_a_connection_url_are_masked(self):
+        # the form the redis client takes as well as the userinfo
+        self.assertEqual(
+            mask_secrets("redis://ngen-redis:6379/0?password=s3cret"),
+            "redis://ngen-redis:6379/0?password=******",
+        )
+        self.assertEqual(
+            mask_secrets("rediss://h:1/0?db=2&password=s3cret&socket_timeout=5"),
+            "rediss://h:1/0?db=2&password=******&socket_timeout=5",
+        )
+        # every key that names a secret, whatever its case or its encoding
+        self.assertEqual(
+            mask_secrets("amqp://h/v?Auth_Token=t0k&API_KEY=k3y&client%5Fsecret=s"),
+            "amqp://h/v?Auth_Token=******&API_KEY=******&client%5Fsecret=******",
+        )
+        # in the userinfo and in the query at once
+        self.assertEqual(
+            mask_secrets("redis://u:p4ss@h:1/0?password=s3cret"),
+            "redis://u:******@h:1/0?password=******",
+        )
+        # a "," or ";" in the secret is part of it; before another url, not
+        self.assertEqual(
+            mask_secrets("redis://h:1/0?password=s3,cr;et"),
+            "redis://h:1/0?password=******",
+        )
+        self.assertEqual(
+            mask_secrets("redis://one/0?password=a,b,redis://two/1?password=c"),
+            "redis://one/0?password=******,redis://two/1?password=******",
+        )
+        # what is not a secret is left as it was written, and so is a secret
+        # parameter with nothing in it
+        for untouched in (
+            "redis://h:1/0?db=2&socket_timeout=5",
+            "redis://h:1/0?password=",
+            "redis://h:1/0?password",
+            "https://h/path?next=%2Fa%20b&x=1#password=no",
+        ):
+            with self.subTest(url=untouched):
+                self.assertEqual(mask_secrets(untouched), untouched)
+        self.assertEqual(
+            mask_secrets({"url": "redis://h/0?password=s3cret"}),
+            {"url": "redis://h/0?password=******"},
         )
 
 
