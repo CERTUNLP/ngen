@@ -1,5 +1,5 @@
 import re
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 import magic
 from constance import settings, config
@@ -8,34 +8,59 @@ from django.utils.text import slugify
 from project import settings as project_settings
 
 # A url inside a value, which may be a list of them separated by "," or ";".
-# The userinfo runs up to the last "@" before the path, and in it those two
-# and the "@" itself are part of the password; the "//" of the next url of a
-# list is what keeps the userinfo of one from running into the other
-URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://(?:[^\s/?#]*@)?[^\s,;]+")
+# One url ends where the next begins: a "," or ";" is a separator only when
+# another url follows it, and anywhere else, in the password or in the query,
+# it is part of the url it is in
+SCHEME = r"[A-Za-z][A-Za-z0-9+.-]*://"
+URL = re.compile(rf"{SCHEME}(?:(?![,;]\s*{SCHEME})\S)+")
 SECRET_KEYS = ("password", "secret", "token", "apikey", "api_key")
+MASK = "******"
+
+
+def is_secret(key):
+    return any(word in str(key).lower() for word in SECRET_KEYS)
+
+
+def mask_query_secrets(query):
+    """
+    The query of a url with the values of its secret parameters masked, as in
+    "redis://host:6379/0?password=...", which the clients take as well as the
+    userinfo. Everything else is left as it was written.
+    """
+    pairs = []
+    for pair in query.split("&"):
+        name, equals, value = pair.partition("=")
+        if equals and value and is_secret(unquote(name)):
+            pair = f"{name}={MASK}"
+        pairs.append(pair)
+    return "&".join(pairs)
 
 
 def mask_url_credentials(url):
     """
-    The url with its password, if it has one, masked. Parsed as a url rather
-    than matched, so a password with an "@" in it is masked whole.
+    The url with its password, if it has one, masked, in the userinfo and in
+    the query. Parsed as a url rather than matched, so a password with an "@"
+    in it is masked whole.
     """
     try:
         parts = urlsplit(url)
     except ValueError:
         return url
-    if parts.password is None:
+    netloc = parts.netloc
+    if parts.password is not None:
+        host = parts.hostname or ""
+        if ":" in host:
+            host = f"[{host}]"
+        netloc = f"{parts.username or ''}:{MASK}@{host}"
+        try:
+            if parts.port is not None:
+                netloc += f":{parts.port}"
+        except ValueError:
+            pass
+    query = mask_query_secrets(parts.query)
+    if netloc == parts.netloc and query == parts.query:
         return url
-    host = parts.hostname or ""
-    if ":" in host:
-        host = f"[{host}]"
-    netloc = f"{parts.username or ''}:******@{host}"
-    try:
-        if parts.port is not None:
-            netloc += f":{parts.port}"
-    except ValueError:
-        pass
-    return urlunsplit(parts._replace(netloc=netloc))
+    return urlunsplit(parts._replace(netloc=netloc, query=query))
 
 
 def mask_secrets(value):
@@ -47,11 +72,7 @@ def mask_secrets(value):
         return URL.sub(lambda match: mask_url_credentials(match.group(0)), value)
     if isinstance(value, dict):
         return {
-            key: (
-                "******"
-                if any(word in str(key).lower() for word in SECRET_KEYS) and inner
-                else mask_secrets(inner)
-            )
+            key: MASK if is_secret(key) and inner else mask_secrets(inner)
             for key, inner in value.items()
         }
     if isinstance(value, (list, tuple)):
