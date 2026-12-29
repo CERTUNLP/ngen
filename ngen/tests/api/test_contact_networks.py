@@ -66,6 +66,9 @@ class TestContactNetworks(APITestCaseWithLogin):
         self.assertEqual(response.data["type"], "email")
         self.assertEqual(response.data["role"], "administrative")
         self.assertEqual(response.data["priority"], "Very Low")
+        self.assertEqual(
+            response.data["priority_severity"], self.contact.priority.severity
+        )
         networks = {n["id"]: n for n in response.data["networks"]}
         self.assertEqual(set(networks), {4, 5, 6})
         self.assertEqual(networks[4]["cidr"], "163.10.0.0/16")
@@ -112,7 +115,16 @@ class TestContactNetworks(APITestCaseWithLogin):
         response = self.lookup(EMAIL)
         self.assertEqual(
             set(response.data),
-            {"id", "name", "username", "type", "role", "priority", "networks"},
+            {
+                "id",
+                "name",
+                "username",
+                "type",
+                "role",
+                "priority",
+                "priority_severity",
+                "networks",
+            },
         )
         self.assertEqual(
             set(response.data["networks"][0]),
@@ -205,6 +217,7 @@ class TestContactNetworks(APITestCaseWithLogin):
         response = self.lookup(EMAIL)
         self.assertEqual(response.status_code, 200)
         self.assertIsNone(response.data["priority"])
+        self.assertIsNone(response.data["priority_severity"])
         self.assertEqual(len(response.data["networks"]), 3)
 
     def test_contact_with_only_inactive_networks(self):
@@ -218,6 +231,31 @@ class TestContactNetworks(APITestCaseWithLogin):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["id"], idle.pk)
         self.assertEqual(response.data["networks"], [])
+
+    def test_schema_describes_the_lookup(self):
+        response = self.client.get(reverse("schema"), {"format": "json"})
+        self.assertEqual(response.status_code, 200)
+        operation = response.data["paths"]["/api/contact/networks/"]["get"]
+        self.assertEqual(set(operation["responses"]), {"200", "400", "404"})
+        self.assertEqual([p["name"] for p in operation["parameters"]], ["email"])
+        answer = response.data["components"]["schemas"]["ContactNetworks"]
+        self.assertEqual(
+            set(answer["properties"]),
+            {
+                "id",
+                "name",
+                "username",
+                "type",
+                "role",
+                "priority",
+                "priority_severity",
+                "networks",
+            },
+        )
+        severity = answer["properties"]["priority_severity"]
+        self.assertEqual(severity["type"], "integer")
+        self.assertTrue(severity["nullable"])
+        self.assertTrue(severity["readOnly"])
 
     def test_only_get_is_allowed(self):
         response = self.client.post(self.url, {"email": EMAIL})

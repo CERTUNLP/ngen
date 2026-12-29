@@ -149,13 +149,27 @@ class ContactNetworksSerializer(serializers.ModelSerializer):
     priority = serializers.CharField(
         source="priority.name", read_only=True, default=None
     )
+    # The name of a priority is whatever the installation calls it; its
+    # severity is the number ngen itself compares
+    priority_severity = serializers.IntegerField(
+        source="priority.severity", read_only=True, default=None, allow_null=True
+    )
     networks = ContactNetworksItemSerializer(
         many=True, read_only=True, source="active_networks"
     )
 
     class Meta:
         model = models.Contact
-        fields = ["id", "name", "username", "type", "role", "priority", "networks"]
+        fields = [
+            "id",
+            "name",
+            "username",
+            "type",
+            "role",
+            "priority",
+            "priority_severity",
+            "networks",
+        ]
         read_only_fields = ["id", "name", "username", "type", "role"]
 
 
