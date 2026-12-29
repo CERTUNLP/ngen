@@ -41,22 +41,14 @@ from ngen.models.common.mixins import AddressManager
 def for_holders_of(request, queryset, *permissions):
     """
     The queryset for a user holding any of the permissions, nothing for the
-    rest: the choices of a filter are told to whoever reads its form.
+    rest: the choices of a filter are told to whoever reads its form. With
+    no request the filter is used from code, not through the api.
     """
-    user = getattr(request, "user", None)
-    if user is not None and any(user.has_perm(perm) for perm in permissions):
+    if request is None:
+        return queryset
+    if any(request.user.has_perm(perm) for perm in permissions):
         return queryset
     return queryset.none()
-
-
-def own_networks(request):
-    """
-    The networks the user of the request is a contact of.
-    """
-    user = getattr(request, "user", None)
-    if user is None or not user.is_authenticated:
-        return Network.objects.none()
-    return Network.objects.of_user(user)
 
 
 class BaseFilter(django_filters.FilterSet):
@@ -269,16 +261,12 @@ class NetworkAdminEventFilter(EventFilter):
     parent=<id>, which would confirm the event of another network one of
     theirs was merged into; parent__isnull, which tells the merged from the
     top-level ones, stays. Nor by template, which would tell which case
-    templates apply to their events. The cases to choose from are the ones
-    of their events.
+    templates apply to their events. The case is filtered by its id and not
+    chosen from a list: the form of the browsable api would list every case.
     """
 
     template_id = None
-    case = django_filters.ModelChoiceFilter(
-        queryset=lambda request: Case.objects.filter(
-            events__network__in=own_networks(request)
-        ).distinct()
-    )
+    case = django_filters.NumberFilter(field_name="case_id")
 
     class Meta(EventFilter.Meta):
         fields = {
@@ -558,18 +546,11 @@ class NetworkAdminNetworkFilter(NetworkFilter):
     one to them, as their serializer tells it.
     """
 
-    # The choices are what the browsable api lists in its filter form: the
-    # contacts and the entities of their networks, not every one there is
-    contacts = django_filters.ModelMultipleChoiceFilter(
-        queryset=lambda request: Contact.objects.filter(
-            networks__in=own_networks(request)
-        ).distinct()
-    )
-    network_entity = django_filters.ModelChoiceFilter(
-        queryset=lambda request: NetworkEntity.objects.filter(
-            networks__in=own_networks(request)
-        ).distinct()
-    )
+    # Filtered by their id and not chosen from a list: the form of the
+    # browsable api would list every contact and every entity there is. The
+    # rows are theirs already, so an id of others matches nothing
+    contacts = django_filters.NumberFilter(field_name="contacts__id")
+    network_entity = django_filters.NumberFilter(field_name="network_entity_id")
     parent = django_filters.NumberFilter(method="filter_by_own_parent")
     parent__isnull = django_filters.BooleanFilter(method="filter_by_own_parent_isnull")
     children = django_filters.NumberFilter(method="filter_by_own_child")
