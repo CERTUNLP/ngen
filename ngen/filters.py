@@ -2,6 +2,7 @@
 """
 Filters for ngen models.
 """
+
 import operator
 import re
 from functools import reduce
@@ -17,6 +18,7 @@ from rest_framework.filters import SearchFilter
 
 from ngen.models import (
     Taxonomy,
+    TaxonomyGroup,
     Event,
     Case,
     Feed,
@@ -34,6 +36,27 @@ from ngen.models import (
     Analyzer,
 )
 from ngen.models.common.mixins import AddressManager
+
+
+def for_holders_of(request, queryset, *permissions):
+    """
+    The queryset for a user holding any of the permissions, nothing for the
+    rest: the choices of a filter are told to whoever reads its form.
+    """
+    user = getattr(request, "user", None)
+    if user is not None and any(user.has_perm(perm) for perm in permissions):
+        return queryset
+    return queryset.none()
+
+
+def own_networks(request):
+    """
+    The networks the user of the request is a contact of.
+    """
+    user = getattr(request, "user", None)
+    if user is None or not user.is_authenticated:
+        return Network.objects.none()
+    return Network.objects.of_user(user)
 
 
 class BaseFilter(django_filters.FilterSet):
@@ -146,6 +169,23 @@ class TaxonomyFilter(BaseFilter):
         - reports (isnull)
     """
 
+    # The choices are what the browsable api lists in its filter form: only
+    # for whoever may list them, since the taxonomies are read by roles that
+    # read neither the playbooks nor the groups
+    playbooks = django_filters.ModelMultipleChoiceFilter(
+        queryset=lambda request: for_holders_of(
+            request, Playbook.objects.all(), "ngen.view_playbook"
+        )
+    )
+    group = django_filters.ModelChoiceFilter(
+        queryset=lambda request: for_holders_of(
+            request,
+            TaxonomyGroup.objects.all(),
+            "ngen.view_taxonomygroup",
+            "ngen.view_minified_taxonomygroup",
+        )
+    )
+
     class Meta:
         model = Taxonomy
         fields = {
@@ -154,11 +194,10 @@ class TaxonomyFilter(BaseFilter):
             "description": ["icontains"],
             "active": ["exact"],
             "type": ["exact"],
-            "playbooks": ["exact"],
             "parent": ["exact", "isnull"],
             "children": ["exact", "isnull"],
             "alias_of": ["exact", "isnull"],
-            "group": ["exact", "isnull"],
+            "group": ["isnull"],
             "needs_review": ["exact"],
             "reports": ["isnull"],
         }
@@ -229,17 +268,27 @@ class NetworkAdminEventFilter(EventFilter):
     serializer leaves out and the filter would otherwise confirm, and without
     parent=<id>, which would confirm the event of another network one of
     theirs was merged into; parent__isnull, which tells the merged from the
-    top-level ones, stays.
+    top-level ones, stays. Nor by template, which would tell which case
+    templates apply to their events. The cases to choose from are the ones
+    of their events.
     """
+
+    template_id = None
+    case = django_filters.ModelChoiceFilter(
+        queryset=lambda request: Case.objects.filter(
+            events__network__in=own_networks(request)
+        ).distinct()
+    )
 
     class Meta(EventFilter.Meta):
         fields = {
             **{
                 k: v
                 for k, v in EventFilter.Meta.fields.items()
-                if k not in ("reporter", "parent")
+                if k not in ("reporter", "parent", "case")
             },
             "parent": ["isnull"],
+            "case": ["isnull"],
         }
 
 
@@ -509,10 +558,20 @@ class NetworkAdminNetworkFilter(NetworkFilter):
     one to them, as their serializer tells it.
     """
 
-    parent = django_filters.NumberFilter(method="filter_by_own_parent")
-    parent__isnull = django_filters.BooleanFilter(
-        method="filter_by_own_parent_isnull"
+    # The choices are what the browsable api lists in its filter form: the
+    # contacts and the entities of their networks, not every one there is
+    contacts = django_filters.ModelMultipleChoiceFilter(
+        queryset=lambda request: Contact.objects.filter(
+            networks__in=own_networks(request)
+        ).distinct()
     )
+    network_entity = django_filters.ModelChoiceFilter(
+        queryset=lambda request: NetworkEntity.objects.filter(
+            networks__in=own_networks(request)
+        ).distinct()
+    )
+    parent = django_filters.NumberFilter(method="filter_by_own_parent")
+    parent__isnull = django_filters.BooleanFilter(method="filter_by_own_parent_isnull")
     children = django_filters.NumberFilter(method="filter_by_own_child")
     children__isnull = django_filters.BooleanFilter(
         method="filter_by_own_children_isnull"
@@ -556,7 +615,7 @@ class NetworkAdminNetworkFilter(NetworkFilter):
         fields = {
             k: v
             for k, v in NetworkFilter.Meta.fields.items()
-            if k not in ("parent", "children")
+            if k not in ("parent", "children", "contacts", "network_entity")
         }
 
 
