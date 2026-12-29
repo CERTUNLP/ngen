@@ -14,6 +14,8 @@ class DashboardEventsView(DashboardView):
     APIView for the dashboard events.
     """
 
+    unscoped_permissions = ["ngen.view_event"]
+
     def get(self, request):
         """
         GET endpoint for the dashboard events.

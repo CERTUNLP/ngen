@@ -9,6 +9,9 @@ class DashboardFeedsView(DashboardView):
     APIView for the dashboard feeds.
     """
 
+    # the feeds are counted over the events
+    unscoped_permissions = ["ngen.view_event"]
+
     def get(self, request):
         """
         GET endpoint for the dashboard feeds.
