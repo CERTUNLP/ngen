@@ -12,6 +12,13 @@ class DashboardNetworkEntitiesView(DashboardView):
     APIView for the dashboard network entities.
     """
 
+    # the entities, the links to their networks and the events of those
+    unscoped_permissions = [
+        "ngen.view_networkentity",
+        "ngen.view_network",
+        "ngen.view_event",
+    ]
+
     def get(self, request):
         """
         GET endpoint for the dashboard network entities.

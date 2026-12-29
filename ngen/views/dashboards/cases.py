@@ -14,6 +14,8 @@ class DashboardCasesView(DashboardView):
     APIView for the dashboard cases.
     """
 
+    unscoped_permissions = ["ngen.view_case"]
+
     def get(self, request):
         """
         GET endpoint for the dashboard cases.
