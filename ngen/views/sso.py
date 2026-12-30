@@ -14,6 +14,7 @@ from django.http import HttpResponseRedirect, JsonResponse
 from django.urls import reverse
 from django.utils.http import url_has_allowed_host_and_scheme
 from rest_framework import permissions, status
+from rest_framework.exceptions import Throttled
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -80,21 +81,60 @@ def _state_timeout():
     return timeout
 
 
-def _sso_error_redirect(reason):
+def _sso_error_redirect(reason, forget_state=True):
     """
     Send the browser back to the frontend SSO landing with an error instead of
     answering a navigation with raw JSON. The landing then shows the login
     screen with a message and lets the user start the login over. The reason
     travels in the fragment, like the success code, so it stays out of the
     server logs and the referer of whatever the page loads.
+
+    Returns None when there is no frontend to go back to, and the caller then
+    answers the error as it is.
     """
     frontend_url = (settings.OIDC_REDIRECT_URL or "").rstrip("/")
     if not frontend_url:
-        # Nowhere safe to send them; the raw error is the best we can do
-        return JsonResponse({"error": reason}, status=400)
+        return None
     response = HttpResponseRedirect(f"{frontend_url}/sso-callback#error={reason}")
-    response.delete_cookie(SSO_STATE_COOKIE, path=reverse("sso-callback"))
+    if forget_state:
+        response.delete_cookie(SSO_STATE_COOKIE, path=reverse("sso-callback"))
     return response
+
+
+def _sso_error(reason):
+    """
+    The end of a login attempt that cannot go on: the login screen with the
+    reason, or the raw error when there is nowhere safe to send the browser
+    """
+    return _sso_error_redirect(reason) or JsonResponse({"error": reason}, status=400)
+
+
+class SsoNavigationMixin:
+    """
+    For the SSO endpoints the browser reaches by navigating (the login and the
+    callback), not with a request of the frontend. Being refused for asking too
+    often would leave the user in front of the JSON of the 429, so a navigation
+    is sent to the login screen with the reason instead, the way an expired
+    login is.
+
+    It is a navigation when the request accepts html: a client of the api (a
+    script, a monitor, the fetch of the frontend) does not, and keeps getting
+    the 429 with its Retry-After. The destination is the fixed frontend URL, it
+    is not sso-login, and the landing asks the SSO endpoints for nothing when it
+    is given a reason: the redirect cannot loop, and it costs nothing of the
+    rate, which only counts the requests that were let through. The state
+    cookie is left alone: this request never got to look at any login.
+    """
+
+    def handle_exception(self, exc):
+        if isinstance(exc, Throttled) and "text/html" in self.request.META.get(
+            "HTTP_ACCEPT", ""
+        ):
+            response = _sso_error_redirect("throttled", forget_state=False)
+            if response is not None:
+                logger.warning("SSO navigation throttled, sent to the login screen")
+                return response
+        return super().handle_exception(exc)
 
 
 def _restart_sso():
@@ -117,7 +157,7 @@ def _restart_sso():
     return HttpResponseRedirect(f"{reverse('sso-login')}?retry=1")
 
 
-class SsoLoginView(APIView):
+class SsoLoginView(SsoNavigationMixin, APIView):
     permission_classes = [permissions.AllowAny]
     throttle_scope = "sso"
 
@@ -177,7 +217,7 @@ class SsoLoginView(APIView):
         return response
 
 
-class SsoCallbackView(APIView):
+class SsoCallbackView(SsoNavigationMixin, APIView):
     permission_classes = [permissions.AllowAny]
     throttle_scope = "sso"
 
@@ -283,10 +323,10 @@ class SsoCallbackView(APIView):
         if not code:
             # A navigation that lands here without a code never came from
             # Keycloak; restarting it could loop, so send it to the login screen
-            return _sso_error_redirect("invalid")
+            return _sso_error("invalid")
 
         if not state:
-            return _sso_error_redirect("invalid")
+            return _sso_error("invalid")
 
         # As bytes: compare_digest refuses text that is not ascii, and the state
         # of the query is whatever the request says
@@ -302,14 +342,14 @@ class SsoCallbackView(APIView):
             # cannot choose where this browser lands.
             logger.warning("SSO callback state does not match the browser cookie")
             if already_retried:
-                return _sso_error_redirect("expired")
+                return _sso_error("expired")
             return _restart_sso()
 
         started = cache.get(f"sso_state_{state}")
         if started is None:
             logger.warning("SSO callback with invalid or expired state")
             if already_retried:
-                return _sso_error_redirect("expired")
+                return _sso_error("expired")
             return _restart_sso()
         cache.delete(f"sso_state_{state}")
         next_url = started["next"]

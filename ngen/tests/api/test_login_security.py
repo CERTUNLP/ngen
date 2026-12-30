@@ -716,3 +716,111 @@ class TestSsoFlow(APITestCase):
         self.assertNotIn("#error=", response.url)
         # The state is spent: the same callback cannot be played again
         self.assertIsNone(cache.get(f"sso_state_{params['state']}"))
+
+    def throttled_sso(self):
+        """One request a minute, the way the suite of the refresh does it"""
+        return patch.dict(
+            "rest_framework.throttling.SimpleRateThrottle.THROTTLE_RATES",
+            {"sso": "1/min"},
+        )
+
+    def test_a_throttled_login_in_a_browser_goes_to_the_login_screen(self):
+        """
+        A browser that navigates here and is refused for asking too often would
+        be left in front of the JSON of the 429: it is sent to the login screen
+        with the reason instead, and not back to sso-login, which would loop
+        """
+        with self.throttled_sso():
+            self.client.get(self.url_login, HTTP_ACCEPT="text/html")
+
+            response = self.client.get(
+                self.url_login,
+                {"next": "https://evil.test/"},
+                HTTP_ACCEPT="text/html,application/xhtml+xml,*/*;q=0.8",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_302_FOUND)
+        self.assertEqual(
+            response.url, "http://testserver/sso-callback#error=throttled"
+        )
+        # The login of another tab is still on its way: its cookie is not touched
+        self.assertNotIn("sso_state", response.cookies)
+
+    def test_a_throttled_callback_in_a_browser_goes_to_the_login_screen(self):
+        with self.throttled_sso():
+            _, params = self.start()
+
+            response = self.client.get(
+                self.url_callback,
+                {"code": "whatever", "state": params["state"]},
+                HTTP_ACCEPT="text/html",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_302_FOUND)
+        self.assertEqual(
+            response.url, "http://testserver/sso-callback#error=throttled"
+        )
+        # The callback was never looked at: its state is not spent
+        self.assertIsNotNone(cache.get(f"sso_state_{params['state']}"))
+
+    def test_a_throttled_client_of_the_api_is_still_answered_429(self):
+        """
+        Only a navigation is redirected: whoever does not ask for html gets the
+        429 and how long to wait, as with any other endpoint
+        """
+        with self.throttled_sso():
+            self.client.get(self.url_login)
+
+            for accept in (
+                {},
+                {"HTTP_ACCEPT": "application/json"},
+                {"HTTP_ACCEPT": "*/*"},
+            ):
+                with self.subTest(accept=accept):
+                    response = self.client.get(self.url_login, **accept)
+
+                    self.assertEqual(
+                        response.status_code, status.HTTP_429_TOO_MANY_REQUESTS
+                    )
+                    self.assertIn("Retry-After", response)
+
+    def test_the_exchange_of_the_frontend_is_still_answered_429(self):
+        """
+        The exchange is a request of the frontend and not a navigation, even if
+        it says it accepts html: the frontend shows the message by itself
+        """
+        with self.throttled_sso():
+            self.client.get(self.url_login)
+
+            response = self.client.post(
+                reverse("sso-exchange"), {"code": "whatever"}, HTTP_ACCEPT="text/html"
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
+    def test_being_sent_to_the_login_screen_does_not_use_up_the_rate(self):
+        """
+        Only the requests that were let through are counted, so the refused
+        navigations -and the redirect that answers them- do not make the wait
+        any longer
+        """
+        with self.throttled_sso():
+            self.client.get(self.url_login, HTTP_ACCEPT="text/html")
+            # The key under which rest framework keeps the requests it let in
+            counted = cache.get("throttle_sso_127.0.0.1")
+            self.assertEqual(len(counted), 1)
+
+            for _ in range(3):
+                response = self.client.get(self.url_login, HTTP_ACCEPT="text/html")
+                self.assertIn("#error=throttled", response.url)
+
+            self.assertEqual(cache.get("throttle_sso_127.0.0.1"), counted)
+
+    @override_settings(OIDC_REDIRECT_URL="")
+    def test_a_throttled_browser_with_no_frontend_to_go_to_is_answered_429(self):
+        with self.throttled_sso():
+            self.client.get(self.url_login, HTTP_ACCEPT="text/html")
+
+            response = self.client.get(self.url_login, HTTP_ACCEPT="text/html")
+
+        self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
