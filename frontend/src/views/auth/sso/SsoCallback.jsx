@@ -9,7 +9,8 @@ import store from "../../../store";
 import Loader from "../../../components/Loader/Loader";
 
 // The backend sends a reason in the fragment when the login cannot go on (an
-// expired or mismatched state): turn it into the message the login screen shows
+// expired or mismatched state, too many attempts): turn it into the message the
+// login screen shows
 const ssoErrorMessage = (t, reason) => {
   if (reason === "expired") return t("ngen.auth.sso.expired");
   if (reason === "throttled") return t("ngen.auth.sso.throttled");
@@ -43,8 +44,9 @@ const SsoCallback = () => {
     const errorReason = fragment.get("error");
     const nextUrl = safeNext(fragment.get("next"));
 
-    // The login expired or was never this browser's: show why and let the user
-    // start over from the login screen instead of leaving them on a blank page
+    // The login expired, was never this browser's or was refused for asking too
+    // often: show why and let the user start over from the login screen instead
+    // of leaving them on a blank page
     if (errorReason) {
       setAlert(ssoErrorMessage(t, errorReason), "error");
       navigate("/login", { replace: true });

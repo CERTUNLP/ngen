@@ -106,16 +106,19 @@ def _sso_error(reason):
     The end of a login attempt that cannot go on: the login screen with the
     reason, or the raw error when there is nowhere safe to send the browser
     """
-    return _sso_error_redirect(reason) or JsonResponse({"error": reason}, status=400)
+    response = _sso_error_redirect(reason)
+    if response is None:
+        return JsonResponse({"error": reason}, status=400)
+    return response
 
 
 class SsoNavigationMixin:
     """
     For the SSO endpoints the browser reaches by navigating (the login and the
     callback), not with a request of the frontend. Being refused for asking too
-    often would leave the user in front of the JSON of the 429, so a navigation
-    is sent to the login screen with the reason instead, the way an expired
-    login is.
+    often would leave the user in front of the raw 429 of the api, so a
+    navigation is sent to the login screen with the reason instead, the way an
+    expired login is.
 
     It is a navigation when the request accepts html: a client of the api (a
     script, a monitor, the fetch of the frontend) does not, and keeps getting
@@ -127,9 +130,8 @@ class SsoNavigationMixin:
     """
 
     def handle_exception(self, exc):
-        if isinstance(exc, Throttled) and "text/html" in self.request.META.get(
-            "HTTP_ACCEPT", ""
-        ):
+        accept = self.request.META.get("HTTP_ACCEPT", "").lower()
+        if isinstance(exc, Throttled) and "text/html" in accept:
             response = _sso_error_redirect("throttled", forget_state=False)
             if response is not None:
                 logger.warning("SSO navigation throttled, sent to the login screen")

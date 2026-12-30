@@ -5,6 +5,7 @@ from django.test import override_settings
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
+from rest_framework.throttling import ScopedRateThrottle
 
 from rest_framework_simplejwt.token_blacklist.models import (
     BlacklistedToken,
@@ -775,6 +776,7 @@ class TestSsoFlow(APITestCase):
                 {},
                 {"HTTP_ACCEPT": "application/json"},
                 {"HTTP_ACCEPT": "*/*"},
+                {"HTTP_ACCEPT": "application/json, text/plain, */*"},
             ):
                 with self.subTest(accept=accept):
                     response = self.client.get(self.url_login, **accept)
@@ -797,6 +799,32 @@ class TestSsoFlow(APITestCase):
             )
 
         self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertIn("Retry-After", response)
+
+    def test_a_restart_that_is_throttled_ends_on_the_login_screen(self):
+        """
+        The automatic retry asks sso-login once more: when that is one request
+        too many the browser is left on the login screen, it does not bounce
+        """
+        with patch.dict(
+            "rest_framework.throttling.SimpleRateThrottle.THROTTLE_RATES",
+            {"sso": "2/min"},
+        ):
+            _, params = self.start()
+            self.client.cookies.pop("sso_state")
+            restart = self.client.get(
+                self.url_callback,
+                {"code": "whatever", "state": params["state"]},
+                HTTP_ACCEPT="text/html",
+            )
+            self.assertEqual(restart.url, f"{reverse('sso-login')}?retry=1")
+
+            response = self.client.get(restart.url, HTTP_ACCEPT="text/html")
+
+        self.assertEqual(response.status_code, status.HTTP_302_FOUND)
+        self.assertEqual(
+            response.url, "http://testserver/sso-callback#error=throttled"
+        )
 
     def test_being_sent_to_the_login_screen_does_not_use_up_the_rate(self):
         """
@@ -807,14 +835,18 @@ class TestSsoFlow(APITestCase):
         with self.throttled_sso():
             self.client.get(self.url_login, HTTP_ACCEPT="text/html")
             # The key under which rest framework keeps the requests it let in
-            counted = cache.get("throttle_sso_127.0.0.1")
+            key = ScopedRateThrottle.cache_format % {
+                "scope": "sso",
+                "ident": "127.0.0.1",
+            }
+            counted = cache.get(key)
             self.assertEqual(len(counted), 1)
 
             for _ in range(3):
                 response = self.client.get(self.url_login, HTTP_ACCEPT="text/html")
                 self.assertIn("#error=throttled", response.url)
 
-            self.assertEqual(cache.get("throttle_sso_127.0.0.1"), counted)
+            self.assertEqual(cache.get(key), counted)
 
     @override_settings(OIDC_REDIRECT_URL="")
     def test_a_throttled_browser_with_no_frontend_to_go_to_is_answered_429(self):
