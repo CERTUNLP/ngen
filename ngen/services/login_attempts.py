@@ -4,6 +4,8 @@ import logging
 from django.conf import settings
 from django.core.cache import cache
 
+from ngen.services.client_address import client_address
+
 logger = logging.getLogger(__name__)
 
 
@@ -29,13 +31,9 @@ class LoginAttemptLimiter:
 
     @classmethod
     def client_ip(cls, request):
-        if request is None:
-            return ""
-        if settings.LOGIN_TRUST_FORWARDED_FOR:
-            forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "")
-            if forwarded:
-                return forwarded.split(",")[0].strip()
-        return request.META.get("REMOTE_ADDR", "")
+        # The same address the request limits count by: one setting says how
+        # many proxies are in front (see ngen.services.client_address)
+        return client_address(request, settings.LOGIN_NUM_PROXIES)
 
     @property
     def key(self):

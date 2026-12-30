@@ -1,10 +1,11 @@
 import React, { useState } from "react";
-import { deleteEvidence } from "../../api/services/evidences";
+import { deleteEvidence, downloadEvidence } from "../../api/services/evidences";
 import { Button, Card } from "react-bootstrap";
 import ModalConfirm from "../Modal/ModalConfirm";
 import Alert from "../Alert/Alert";
 import DateShowField from "../Field/DateShowField";
 import { useTranslation } from "react-i18next";
+import setAlert from "../../utils/setAlert";
 
 // Función para obtener el ícono de acuerdo al tipo de archivo
 const getFileIcon = (mimeType, fileType) => {
@@ -28,6 +29,8 @@ const ViewFiles = (props) => {
   const [modalDelete, setModalDelete] = useState(false);
   const [name, setName] = useState("");
   const [showAlert, setShowAlert] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const { t } = useTranslation();
 
   const deleteFile = (name) => {
     setModalDelete(true);
@@ -56,9 +59,59 @@ const ViewFiles = (props) => {
     }
   };
 
-  const fileIcon = getFileIcon(props.file?.mime, props.file?.type);
+  // The name the file is saved under: the one it was uploaded with, or the
+  // one it has in the link, always without any folder
+  const filenameOf = (evidence) => {
+    const plain = (value) => {
+      const name = (value || "").split(/[\\/]/).pop().trim();
+      return name === "." || name === ".." ? "" : name;
+    };
+    let stored = (evidence.file || "").split("?")[0];
+    try {
+      stored = decodeURIComponent(stored);
+    } catch {
+      // kept as it came
+    }
+    return plain(evidence.original_filename) || plain(stored) || "evidence";
+  };
 
-  const { t } = useTranslation();
+  // Hands the browser a file it already has: a download of the page itself,
+  // which opens no tab and navigates nowhere
+  const save = (blob, filename) => {
+    const href = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = href;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    // not at once: some browsers are still reading it
+    setTimeout(() => URL.revokeObjectURL(href), 40000);
+  };
+
+  // The file is fetched by the page and then saved: no tab is opened, so a
+  // popup blocker has nothing to stop, and if the api refuses or fails the
+  // page stays where it is and says so
+  const openFile = (event) => {
+    event.preventDefault();
+    const file = props.file;
+    if (!file?.url || downloading) {
+      return;
+    }
+    setDownloading(true);
+    downloadEvidence(file)
+      .then(({ evidence, blob }) => {
+        save(blob, filenameOf(evidence));
+      })
+      .catch(() => {
+        setAlert(t("ngen.evidences.download.error"), "error", "evidence");
+      })
+      .finally(() => {
+        setDownloading(false);
+      });
+  };
+
+  const fileIcon = getFileIcon(props.file?.mime, props.file?.type);
 
   if (props.file === undefined) {
     return <></>;
@@ -80,11 +133,11 @@ const ViewFiles = (props) => {
           <div className="file-info">
             <a
               href={props.file?.file || "#"}
-              target="_blank"
-              rel="noopener noreferrer"
+              onClick={openFile}
+              aria-busy={downloading}
               className={`file-details ${props.file?.url ? "" : "disabled"}`}
             >
-              <i className={`${fileIcon} file-icon`}></i>
+              <i className={`${downloading ? "fas fa-spinner fa-spin" : fileIcon} file-icon`}></i>
               <div>
                 <p className="file-name">
                   {props.file?.original_filename
