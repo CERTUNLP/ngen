@@ -424,3 +424,62 @@ class TestContactNetworksPermissionGrant(APITestCaseWithLogin):
         for user in (mixed, two_groups, grouped):
             self.assertTrue(user.has_perm("ngen.view_contact_networks"), user)
         self.assertFalse(contacts_only.has_perm("ngen.view_contact_networks"))
+
+
+class TestContactNetworksFactoryRoles(APITestCaseWithLogin):
+    """
+    The lookup as each of the groups a new installation comes with: the ones
+    that see contacts and networks may ask, the others may not. The tests
+    above ask as a superuser or with the permission given by hand, which says
+    nothing about what a role gets.
+    """
+
+    fixtures = [
+        "tests/priority.json",
+        "tests/user.json",
+        "tests/network_entity.json",
+        "tests/network.json",
+        "tests/contact.json",
+        "group.json",
+    ]
+
+    def setUp(self):
+        super().setUp()
+        cache.clear()
+
+    def client_in(self, group_name):
+        username = group_name.lower().replace(" ", "_")
+        user = models.User.objects.create_user(username, f"{username}@example.com", "x")
+        user.groups.set([Group.objects.get(name=group_name)])
+        self.assertFalse(user.is_superuser)
+        self.assertFalse(user.user_permissions.exists())
+        client = APIClient()
+        client.force_authenticate(user)
+        return client
+
+    def test_the_groups_of_a_new_installation_are_the_ones_tested(self):
+        self.assertEqual(
+            set(Group.objects.values_list("name", flat=True)),
+            {"Administrator", "Analist", "Incident Responder", "Network Admin"},
+        )
+
+    def test_roles_that_see_contacts_and_networks_may_look_up(self):
+        url = reverse("contact-networks")
+        for name in ["Administrator", "Analist"]:
+            client = self.client_in(name)
+            response = client.get(url, {"email": EMAIL})
+            self.assertEqual(response.status_code, 200, name)
+            self.assertEqual(response.data["username"], EMAIL, name)
+            self.assertEqual(len(response.data["networks"]), 3, name)
+            # an email nobody has is told apart from one that may not be asked
+            response = client.get(url, {"email": "nobody@example.com"})
+            self.assertEqual(response.status_code, 404, name)
+
+    def test_the_other_roles_may_not(self):
+        url = reverse("contact-networks")
+        for name in ["Incident Responder", "Network Admin"]:
+            client = self.client_in(name)
+            for email in [EMAIL, "nobody@example.com", "soporte"]:
+                response = client.get(url, {"email": email})
+                self.assertEqual(response.status_code, 403, f"{name} {email}")
+                self.assertNotIn("networks", response.data)
