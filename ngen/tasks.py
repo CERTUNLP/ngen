@@ -52,8 +52,17 @@ BOUNCE_NOTE_PREFIX = "Bounce "
 
 
 def _error_summary(exc):
-    """Kind and message of an error on one bounded line, for a log record."""
-    return "%s: %s" % (type(exc).__name__, " ".join(str(exc).split())[:300])
+    """
+    Kind and message of an error on one bounded line, for a log record. Only
+    the first line of the message: a database error goes on with DETAIL and
+    CONTEXT lines, which may quote the row (the mail) it failed on.
+    """
+    try:
+        lines = str(exc).strip().splitlines()
+        message = " ".join(lines[0].split())[:300] if lines else ""
+    except Exception:
+        message = ""
+    return "%s: %s" % (type(exc).__name__, message) if message else type(exc).__name__
 
 
 def _addresses(people):
@@ -246,7 +255,7 @@ def _record_bounce_errors():
             # run, with no limit, and this is what tells that it is not
             # getting written. Ids and cause only, nothing of the mail itself.
             logger.warning(
-                "retrieve_emails: could not record bounce id=%s (%s) on message id=%s, "
+                "retrieve_emails: could not record bounce id=%s (%r) on message id=%s, "
                 "will retry on the next run: %s",
                 bounce.pk,
                 bounce.message_id,

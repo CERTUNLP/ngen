@@ -987,7 +987,7 @@ class TestRetrieveEmails(TasksTestCase):
                 self.assertEqual(record.levelname, "WARNING")
                 self.assertIsNone(record.exc_info)
                 message = record.getMessage()
-                self.assertIn("bounce id=%s (<bounce@mta>)" % stored.pk, message)
+                self.assertIn("bounce id=%s ('<bounce@mta>')" % stored.pk, message)
                 self.assertIn("message id=%s" % original.pk, message)
                 self.assertIn("DatabaseError: deadlock detected", message)
                 self.assertIn("will retry", message)
@@ -1000,6 +1000,25 @@ class TestRetrieveEmails(TasksTestCase):
             self._fetch(mock_client)
         original.refresh_from_db()
         self.assertEqual(original.last_error, "Bounce <bounce@mta>: a@fac1: 5.1.1 secret diagnostic")
+
+    def test_error_summary_keeps_the_cause_and_not_the_row(self):
+        """A database error quotes the failing row after its first line."""
+        error = DatabaseError(
+            'new row for relation "email_message" violates check constraint "x"\n'
+            "DETAIL:  Failing row contains (1, secret body, secret@fac1).\n"
+        )
+        self.assertEqual(
+            tasks._error_summary(error),
+            'DatabaseError: new row for relation "email_message" violates check constraint "x"',
+        )
+        self.assertEqual(tasks._error_summary(ValueError()), "ValueError")
+        self.assertEqual(len(tasks._error_summary(ValueError("x" * 1000))), len("ValueError: ") + 300)
+
+        class Unprintable(Exception):
+            def __str__(self):
+                raise RuntimeError("no")
+
+        self.assertEqual(tasks._error_summary(Unprintable()), "Unprintable")
 
     @use_test_email_env()
     @patch("ngen.tasks.EmailClient")
