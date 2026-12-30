@@ -1440,21 +1440,6 @@
         "solarschedule"
       ],
       [
-        "add_analyzer",
-        "ngen",
-        "analyzer"
-      ],
-      [
-        "change_analyzer",
-        "ngen",
-        "analyzer"
-      ],
-      [
-        "delete_analyzer",
-        "ngen",
-        "analyzer"
-      ],
-      [
         "view_analyzer",
         "ngen",
         "analyzer"
@@ -2362,11 +2347,6 @@
         "add_solarschedule",
         "django_celery_beat",
         "solarschedule"
-      ],
-      [
-        "add_analyzer",
-        "ngen",
-        "analyzer"
       ],
       [
         "change_announcement",
