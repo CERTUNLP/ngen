@@ -14,6 +14,7 @@ from django.http import HttpResponseRedirect, JsonResponse
 from django.urls import reverse
 from django.utils.http import url_has_allowed_host_and_scheme
 from rest_framework import permissions, status
+from rest_framework.exceptions import Throttled
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -22,9 +23,21 @@ from ngen.views.auth import set_refresh_cookie
 
 logger = logging.getLogger(__name__)
 
+# Default lifetime of the login `state` (anti-CSRF window of the OIDC flow).
+# Overridable per deployment through settings.SSO_STATE_TIMEOUT so it can be
+# lined up with the Keycloak realm "login timeout"; see _state_timeout().
 SSO_STATE_TIMEOUT = 600
 SSO_EXCHANGE_TIMEOUT = 60
 SSO_STATE_COOKIE = "sso_state"
+
+# A one-shot marker carried inside the `state` so the server can tell a first
+# attempt from the single automatic retry. It rides in the `state` (not in a
+# cookie) because Keycloak echoes the `state` back even when the cookie is
+# missing, which is exactly when a cookie flag would be useless and a retry
+# loop would form. The prefix is cosmetic: the `state` is still a full random
+# token that must match the cookie and the cache before anything is accepted.
+SSO_STATE_PREFIX_FIRST = "n_"
+SSO_STATE_PREFIX_RETRY = "r_"
 
 
 def _get_allowed_hosts():
@@ -49,7 +62,104 @@ def _is_safe_redirect(url):
     return url_has_allowed_host_and_scheme(url, allowed_hosts=allowed if allowed else None)
 
 
-class SsoLoginView(APIView):
+def _state_timeout():
+    """
+    Lifetime of the login `state` (anti-CSRF window of the OIDC flow). Read
+    from settings so a deployment can line it up with the Keycloak realm
+    "login timeout"; it stays short on purpose and must not outlast it. Anything
+    that is not a positive whole number of seconds falls back to the default.
+    """
+    timeout = getattr(settings, "SSO_STATE_TIMEOUT", SSO_STATE_TIMEOUT)
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
+        # Zero or less would write a state that is already expired (and a
+        # cookie the browser drops at once), so no SSO login could ever finish
+        logger.warning(
+            "SSO_STATE_TIMEOUT must be a positive whole number of seconds, using %s",
+            SSO_STATE_TIMEOUT,
+        )
+        return SSO_STATE_TIMEOUT
+    return timeout
+
+
+def _sso_error_redirect(reason, forget_state=True):
+    """
+    Send the browser back to the frontend SSO landing with an error instead of
+    answering a navigation with raw JSON. The landing then shows the login
+    screen with a message and lets the user start the login over. The reason
+    travels in the fragment, like the success code, so it stays out of the
+    server logs and the referer of whatever the page loads.
+
+    Returns None when there is no frontend to go back to, and the caller then
+    answers the error as it is.
+    """
+    frontend_url = (settings.OIDC_REDIRECT_URL or "").rstrip("/")
+    if not frontend_url:
+        return None
+    response = HttpResponseRedirect(f"{frontend_url}/sso-callback#error={reason}")
+    if forget_state:
+        response.delete_cookie(SSO_STATE_COOKIE, path=reverse("sso-callback"))
+    return response
+
+
+def _sso_error(reason):
+    """
+    The end of a login attempt that cannot go on: the login screen with the
+    reason, or the raw error when there is nowhere safe to send the browser
+    """
+    response = _sso_error_redirect(reason)
+    if response is None:
+        return JsonResponse({"error": reason}, status=400)
+    return response
+
+
+class SsoNavigationMixin:
+    """
+    For the SSO endpoints the browser reaches by navigating (the login and the
+    callback), not with a request of the frontend. Being refused for asking too
+    often would leave the user in front of the raw 429 of the api, so a
+    navigation is sent to the login screen with the reason instead, the way an
+    expired login is.
+
+    It is a navigation when the request accepts html: a client of the api (a
+    script, a monitor, the fetch of the frontend) does not, and keeps getting
+    the 429 with its Retry-After. The destination is the fixed frontend URL, it
+    is not sso-login, and the landing asks the SSO endpoints for nothing when it
+    is given a reason: the redirect cannot loop, and it costs nothing of the
+    rate, which only counts the requests that were let through. The state
+    cookie is left alone: this request never got to look at any login.
+    """
+
+    def handle_exception(self, exc):
+        accept = self.request.META.get("HTTP_ACCEPT", "").lower()
+        if isinstance(exc, Throttled) and "text/html" in accept:
+            response = _sso_error_redirect("throttled", forget_state=False)
+            if response is not None:
+                logger.warning("SSO navigation throttled, sent to the login screen")
+                return response
+        return super().handle_exception(exc)
+
+
+def _restart_sso():
+    """
+    Start the SSO login over once, without a prompt. A fresh `state` is minted
+    and validated as always, so an invalid callback is never accepted -the flow
+    just begins again. If the Keycloak session is still alive it answers the new
+    authorization request immediately and the user ends up logged in having seen
+    nothing; if it is not, Keycloak shows its own login. The retry marker rides
+    in the new `state` (SSO_STATE_PREFIX_RETRY), so a login that keeps failing
+    can only bounce once before it falls back to the login screen.
+
+    The target is our own sso-login endpoint and, from there, the fixed
+    OIDC_OP_AUTHORIZATION_ENDPOINT: no part of the destination comes from the
+    request, so there is no open redirect. No `next` is carried over either: the
+    callback being restarted was not accepted, so nothing its `state` points to
+    can be trusted -it may belong to a login somebody else started- and the
+    retried login lands on the default page.
+    """
+    return HttpResponseRedirect(f"{reverse('sso-login')}?retry=1")
+
+
+class SsoLoginView(SsoNavigationMixin, APIView):
     permission_classes = [permissions.AllowAny]
     throttle_scope = "sso"
 
@@ -60,9 +170,14 @@ class SsoLoginView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        state = secrets.token_urlsafe(32)
+        # A login that the callback bounced back here carries retry=1 so its new
+        # state is marked, and a second failure stops instead of looping
+        retried = request.GET.get("retry") == "1"
+        prefix = SSO_STATE_PREFIX_RETRY if retried else SSO_STATE_PREFIX_FIRST
+        state = prefix + secrets.token_urlsafe(32)
         nonce = secrets.token_urlsafe(32)
         code_verifier = secrets.token_urlsafe(64)
+        state_timeout = _state_timeout()
         next_url = request.GET.get("next", settings.OIDC_REDIRECT_URL)
 
         if not _is_safe_redirect(next_url):
@@ -71,7 +186,7 @@ class SsoLoginView(APIView):
         cache.set(
             f"sso_state_{state}",
             {"next": next_url, "nonce": nonce, "code_verifier": code_verifier},
-            timeout=SSO_STATE_TIMEOUT,
+            timeout=state_timeout,
         )
 
         redirect_uri = request.build_absolute_uri(reverse("sso-callback"))
@@ -95,7 +210,7 @@ class SsoLoginView(APIView):
         response.set_cookie(
             SSO_STATE_COOKIE,
             state,
-            max_age=SSO_STATE_TIMEOUT,
+            max_age=state_timeout,
             httponly=True,
             secure=not settings.DEBUG,
             samesite="Lax",
@@ -104,7 +219,7 @@ class SsoLoginView(APIView):
         return response
 
 
-class SsoCallbackView(APIView):
+class SsoCallbackView(SsoNavigationMixin, APIView):
     permission_classes = [permissions.AllowAny]
     throttle_scope = "sso"
 
@@ -201,33 +316,43 @@ class SsoCallbackView(APIView):
 
         code = request.GET.get("code")
         state = request.GET.get("state", "")
+        # Marked in the state by sso-login when _restart_sso sent the browser
+        # there (retry=1), so it survives the round trip to Keycloak even when
+        # the cookie does not. Anybody can ask for a marked state: all it does
+        # is give up the one automatic retry
+        already_retried = state.startswith(SSO_STATE_PREFIX_RETRY)
 
         if not code:
-            return JsonResponse(
-                {"error": "Authorization code not provided"},
-                status=400,
-            )
+            # A navigation that lands here without a code never came from
+            # Keycloak; restarting it could loop, so send it to the login screen
+            return _sso_error("invalid")
 
         if not state:
-            return JsonResponse(
-                {"error": "Missing state parameter"},
-                status=400,
-            )
+            return _sso_error("invalid")
 
-        if not secrets.compare_digest(state, request.COOKIES.get(SSO_STATE_COOKIE, "")):
-            logger.warning("SSO callback from a browser that did not start the login")
-            return JsonResponse(
-                {"error": "Invalid state parameter"},
-                status=400,
-            )
+        # As bytes: compare_digest refuses text that is not ascii, and the state
+        # of the query is whatever the request says
+        cookie_state = request.COOKIES.get(SSO_STATE_COOKIE, "")
+        if not secrets.compare_digest(state.encode(), cookie_state.encode()):
+            # The cookie is gone or does not match (its window passed, another
+            # tab overwrote it, the login finished in another browser). The
+            # Keycloak session may still be alive, so start the flow over once
+            # and the user is logged back in with no prompt; only if this was
+            # already the retry do we give up and show the login screen. The
+            # state is never accepted here, it is only regenerated: it is not
+            # even looked up, so the `next` of a login started somewhere else
+            # cannot choose where this browser lands.
+            logger.warning("SSO callback state does not match the browser cookie")
+            if already_retried:
+                return _sso_error("expired")
+            return _restart_sso()
 
         started = cache.get(f"sso_state_{state}")
         if started is None:
             logger.warning("SSO callback with invalid or expired state")
-            return JsonResponse(
-                {"error": "Invalid or expired state parameter"},
-                status=400,
-            )
+            if already_retried:
+                return _sso_error("expired")
+            return _restart_sso()
         cache.delete(f"sso_state_{state}")
         next_url = started["next"]
 
