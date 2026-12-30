@@ -23,8 +23,9 @@ const DashDefault = ({ routeParams }) => {
     return <React.Fragment></React.Fragment>;
   }
 
-  // Events and cases come from the same presenter, scoped or not as a whole
-  const basePath = dashboardBasePath();
+  // Each section is scoped on its own, so each has its own prefix
+  const eventsBasePath = dashboardBasePath("events");
+  const casesBasePath = dashboardBasePath("cases");
 
   const [dashboardFeed, setDashboardFeed] = useState([]);
   const [dashboardEvent, setDashboardEvent] = useState([]);
@@ -265,12 +266,12 @@ const DashDefault = ({ routeParams }) => {
               feedNames={feedNames}
               taxonomyNames={taxonomyNames}
               loading={loadingEvents}
-              basePath={basePath}
-              casesBasePath={basePath}
+              basePath={eventsBasePath}
+              casesBasePath={casesBasePath}
             />
           </Col>
           <Col>
-            <DashboardCases list={dashboardCases} loading={loadingCases} basePath={basePath} />
+            <DashboardCases list={dashboardCases} loading={loadingCases} basePath={casesBasePath} />
           </Col>
         </PermissionCheck>
       </Row>

@@ -1,13 +1,26 @@
 import { currentUserHasPermissions, userIsStaff } from "utils/permissions";
 
 /**
- * The dashboard api tells its events and cases to whoever is not staff and
- * may not list every event as to a network admin: only their share, with the
- * links of the network admin api (DashboardView._get_presenter). The links of
- * the dashboard follow the same rule, so they lead where the data came from.
- * A superuser holds every permission.
+ * What each section of the dashboard asks for to be told without limits,
+ * the same as the `unscoped_permissions` of its view in the api
+ * (ngen/views/dashboards): all of them, or being staff or a superuser.
  */
-const dashboardBasePath = () => (userIsStaff() || currentUserHasPermissions(["view_event"]) ? "" : "/networkadmin");
+const DASHBOARD_UNSCOPED_PERMISSIONS = {
+  events: ["view_event"],
+  feeds: ["view_event"],
+  cases: ["view_case"],
+  entities: ["view_networkentity", "view_network", "view_event"]
+};
+
+/**
+ * The api tells each section of the dashboard on its own: everything, with
+ * the links of the analyst api, to whoever is staff or holds the permissions
+ * of that section; their share, with the links of the network admin api, to
+ * everybody else. The links of a section follow the same rule, so they lead
+ * where its data came from. A superuser holds every permission.
+ */
+const dashboardBasePath = (section) =>
+  userIsStaff() || currentUserHasPermissions(DASHBOARD_UNSCOPED_PERMISSIONS[section]) ? "" : "/networkadmin";
 
 /**
  * Closing a case is a PATCH to the url of the case, so the permission it asks

@@ -14,37 +14,74 @@ const as = ({ permissions = [], is_staff = false, is_superuser = false }) => {
   user = { permissions, is_staff, is_superuser };
 };
 
+// What the shipped groups hold of what the dashboard looks at
+const INCIDENT_RESPONDER = ["view_dashboard", "view_event", "view_case", "view_contact"];
+const NETWORK_ADMIN = [
+  "view_dashboard",
+  "view_event_network_admin",
+  "view_case_network_admin",
+  "view_network_network_admin",
+  "view_networkentity_network_admin"
+];
+const ANALYST = [...INCIDENT_RESPONDER, "view_network", "view_networkentity"];
+
+const prefixes = () => ({
+  events: dashboardBasePath("events"),
+  feeds: dashboardBasePath("feeds"),
+  cases: dashboardBasePath("cases"),
+  entities: dashboardBasePath("entities")
+});
+
 /**
- * The same rule as DashboardView._get_presenter of the api: the dashboard is
- * the one of a network admin for whoever is not a superuser, not staff and
- * may not list every event.
+ * The same rule as the `unscoped_permissions` of each dashboard view of the
+ * api: a section is told without limits, with analyst links, to whoever is
+ * staff, a superuser or holds every permission of that section.
  */
 describe("dashboardBasePath", () => {
-  it("is the network admin prefix for a network admin", () => {
-    as({ permissions: ["view_event_network_admin", "view_case_network_admin"] });
-    expect(dashboardBasePath()).toBe("/networkadmin");
+  it("sends a network admin to their views in every section", () => {
+    as({ permissions: NETWORK_ADMIN });
+    expect(prefixes()).toEqual({
+      events: "/networkadmin",
+      feeds: "/networkadmin",
+      cases: "/networkadmin",
+      entities: "/networkadmin"
+    });
   });
 
-  it("is empty for whoever may list every event", () => {
-    as({ permissions: ["view_event", "view_event_network_admin"] });
-    expect(dashboardBasePath()).toBe("");
+  it("sends an incident responder to the analyst views of events and cases, not of the entities", () => {
+    as({ permissions: INCIDENT_RESPONDER });
+    expect(prefixes()).toEqual({ events: "", feeds: "", cases: "", entities: "/networkadmin" });
   });
 
-  it("is empty for a staff member, whatever they may list", () => {
-    as({ is_staff: true, permissions: ["view_event_network_admin", "view_case_network_admin"] });
-    expect(dashboardBasePath()).toBe("");
+  it("sends whoever holds the permissions of every section to the analyst views", () => {
+    as({ permissions: ANALYST });
+    expect(prefixes()).toEqual({ events: "", feeds: "", cases: "", entities: "" });
   });
 
-  it("is empty for a superuser", () => {
-    as({ is_superuser: true });
-    expect(dashboardBasePath()).toBe("");
-  });
-
-  it("does not depend on the cases: they are scoped along with the events", () => {
+  it("decides each section on its own", () => {
     as({ permissions: ["view_event", "view_case_network_admin"] });
-    expect(dashboardBasePath()).toBe("");
+    expect(prefixes()).toEqual({ events: "", feeds: "", cases: "/networkadmin", entities: "/networkadmin" });
     as({ permissions: ["view_case", "view_event_network_admin"] });
-    expect(dashboardBasePath()).toBe("/networkadmin");
+    expect(prefixes()).toEqual({ events: "/networkadmin", feeds: "/networkadmin", cases: "", entities: "/networkadmin" });
+  });
+
+  it("asks the entities for all of their permissions, not for one of them", () => {
+    as({ permissions: ["view_networkentity", "view_network"] });
+    expect(dashboardBasePath("entities")).toBe("/networkadmin");
+    as({ permissions: ["view_networkentity", "view_event"] });
+    expect(dashboardBasePath("entities")).toBe("/networkadmin");
+    as({ permissions: ["view_networkentity", "view_network", "view_event"] });
+    expect(dashboardBasePath("entities")).toBe("");
+  });
+
+  it("is empty in every section for a staff member, whatever they may list", () => {
+    as({ is_staff: true, permissions: NETWORK_ADMIN });
+    expect(prefixes()).toEqual({ events: "", feeds: "", cases: "", entities: "" });
+  });
+
+  it("is empty in every section for a superuser", () => {
+    as({ is_superuser: true });
+    expect(prefixes()).toEqual({ events: "", feeds: "", cases: "", entities: "" });
   });
 });
 
