@@ -14,6 +14,7 @@ import os
 import shutil
 import re
 import sys
+import warnings
 from datetime import timedelta
 from pathlib import Path
 
@@ -146,10 +147,11 @@ AUTH_PASSWORD_VALIDATORS = [
 
 
 # Reverse proxies between the client and the api that append the address they
-# got the request from to X-Forwarded-For. The limits of the requests that carry
-# no credentials (login, registration, sso, signed links) are counted by client
-# address, read that many hops from the end of the header: the entries before
-# it are whatever the client chose to send.
+# got the request from to X-Forwarded-For. Whatever counts by client address
+# (the limits of the requests that carry no credentials: login, registration,
+# sso, signed links; and the failed logins of an account) reads it that many
+# hops from the end of the header: the entries before it are whatever the
+# client chose to send.
 #
 # How many there are depends on the installation, so it is a setting. The
 # default is 1, the nginx of the ngen-frontend image, which is the only proxy
@@ -240,11 +242,36 @@ if TESTING:
 # cache, so it covers every way in: the api, the admin and the browsable api
 LOGIN_MAX_ATTEMPTS = int(os.environ.get("NGEN_LOGIN_MAX_ATTEMPTS", 10))
 LOGIN_ATTEMPTS_TIMEOUT = int(os.environ.get("NGEN_LOGIN_ATTEMPTS_TIMEOUT", 300))
-# Only when a reverse proxy that rewrites it is in front, since a client can
-# write this header itself and would get a counter of its own on every request
-LOGIN_TRUST_FORWARDED_FOR = (
-    os.environ.get("NGEN_LOGIN_TRUST_FORWARDED_FOR", "false").lower() in VALUES_TRUE
-)
+
+
+# The address is the one the request limits count by, read NUM_PROXIES hops
+# from the end of X-Forwarded-For: one setting for everything that counts by
+# address (see ngen.services.client_address).
+#
+# NGEN_LOGIN_TRUST_FORWARDED_FOR is what said it before and is deprecated. An
+# installation that still sets it keeps working and is told to move on:
+#   - true asked to read the header: it is read, at the place NUM_PROXIES
+#     says and not at its first entry, which is the one the client writes;
+#   - false asked to ignore the header: it is ignored for the login attempts
+#     as long as NGEN_NUM_PROXIES is not set, which is what decides once it is.
+def _login_num_proxies(num_proxies):
+    legacy = os.environ.get("NGEN_LOGIN_TRUST_FORWARDED_FOR", "").strip()
+    if not legacy:
+        return num_proxies
+    warnings.warn(
+        "NGEN_LOGIN_TRUST_FORWARDED_FOR is deprecated and will be removed: the "
+        "client address of the login attempts is read as NGEN_NUM_PROXIES says, "
+        "like the request limits. Set NGEN_NUM_PROXIES to the number of reverse "
+        "proxies in front of the api (0 if none) and remove this variable.",
+        FutureWarning,
+        stacklevel=2,
+    )
+    if os.environ.get("NGEN_NUM_PROXIES", "").strip():
+        return num_proxies
+    return num_proxies if legacy.lower() in VALUES_TRUE else 0
+
+
+LOGIN_NUM_PROXIES = _login_num_proxies(NUM_PROXIES)
 
 # Creating an account without being logged in is off unless it is asked for
 ALLOW_SIGNUP = os.environ.get("NGEN_ALLOW_SIGNUP", "false").lower() in VALUES_TRUE
