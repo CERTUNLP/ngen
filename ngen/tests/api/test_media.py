@@ -3,9 +3,10 @@ import shutil
 import tempfile
 from unittest.mock import patch
 
-from django.contrib.auth.models import Permission
+from django.contrib.auth.models import Group, Permission
 from django.contrib.contenttypes.models import ContentType
 from django.core.cache import cache
+from django.core.management import call_command
 from django.core.exceptions import ImproperlyConfigured
 from django.core.exceptions import SuspiciousFileOperation
 from django.core.files.base import ContentFile
@@ -23,6 +24,7 @@ from ngen.models import (
     Announcement,
     Case,
     Contact,
+    EmailMessage,
     Evidence,
     Event,
     Feed,
@@ -590,6 +592,57 @@ class MediaTestCase(APITestCase):
         response = client.get(self.media_url(self.attachment))
         self.assertServed(response, b"attachment", "a.txt")
         self.assertEqual(response["Cache-Control"], "private, no-store")
+
+    def test_who_may_see_an_email_may_download_its_attachments_and_nobody_else(self):
+        # One permission for both: the answer to reading the email and the
+        # answer to downloading its attachment go together, whoever asks
+        call_command("loaddata", "group", verbosity=0)
+        message = EmailMessage.objects.create(
+            message_id="<attachment@ngen.test>",
+            subject="with attachment",
+            senders=[{"name": "s", "email": "s@ngen.test"}],
+            recipients=[{"name": "r", "email": "r@ngen.test"}],
+            date=timezone.now(),
+            body="b",
+            status="sent",
+            attachments=[{"name": "a.txt", "file": self.attachment}],
+        )
+        users = {
+            "anonymous": None,
+            "outsider": self.outsider,
+            "evidence only": self.analyst,
+            "network admin evidence only": self.network_admin,
+            "email only": self.create_user("mailonly", ["view_emailmessage"]),
+            "email without view": self.create_user(
+                "mailwriter", ["change_emailmessage", "delete_emailmessage"]
+            ),
+        }
+        for group in Group.objects.all():
+            user = self.create_user(f"group{group.pk}", [])
+            user.groups.add(group)
+            users[f"group {group.name}"] = user
+        self.assertEqual(Group.objects.count(), 4)
+        seen = set()
+        for who, user in users.items():
+            with self.subTest(who=who):
+                client = self.client_for(user.username) if user else self.client
+                email = client.get(f"/api/emailmessage/{message.id}/")
+                download = client.get(self.media_url(self.attachment))
+                may_view = bool(user) and user.has_perm("ngen.view_emailmessage")
+                self.assertEqual(email.status_code == status.HTTP_200_OK, may_view)
+                self.assertEqual(download.status_code == status.HTTP_200_OK, may_view)
+                if may_view:
+                    self.assertEqual(
+                        email.data["attachments"][0]["file"], self.attachment
+                    )
+                    self.assertEqual(
+                        b"".join(download.streaming_content), b"attachment"
+                    )
+                else:
+                    self.assertEqual(download.status_code, status.HTTP_404_NOT_FOUND)
+                seen.add(may_view)
+        # both answers were given, or the test says nothing
+        self.assertEqual(seen, {True, False})
 
     def test_a_name_with_spaces_and_unicode_is_served_as_is(self):
         self.create_user("mailreader2", ["view_emailmessage"])
