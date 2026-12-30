@@ -1,8 +1,14 @@
 import apiInstance from "../api";
 import { COMPONENT_URL, PAGE } from "../../config/constant";
 import setAlert from "../../utils/setAlert";
+import { currentUserHasPermissions } from "../../utils/permissions";
 
 const getMinifiedUser = () => {
+  // The lists ask for the names to show who reported or is assigned; a user
+  // who may not list them (a network admin) gets nobody instead of an error
+  if (!currentUserHasPermissions(["view_minified_user"])) {
+    return Promise.resolve([]);
+  }
   let messageError = `No se pudo recuperar la informacion de los usuarios`;
   return apiInstance
     .get(COMPONENT_URL.userMinifiedList)

@@ -11,6 +11,7 @@ import { getMinifiedPriority } from "api/services/priorities";
 import ActiveButton from "../../components/Button/ActiveButton";
 import { useTranslation } from "react-i18next";
 import ModalChangePassword from "./components/ModalChangePassword";
+import { currentUserHasPermissions } from "utils/permissions";
 
 const Profile = () => {
   const [profile, setProfile] = useState([]);
@@ -23,6 +24,14 @@ const Profile = () => {
   const [showPasswordChange, setShowPasswordChange] = useState(false);
 
   const { t } = useTranslation();
+
+  // The profile tells its priority, groups and permissions by url; the names
+  // come from catalogs, asked for only to who may list them. Every group ngen
+  // ships with may list groups and permissions; a group of the installation
+  // that may not gets the rows without the names, and no error
+  const canListPriorities = currentUserHasPermissions(["view_minified_priority"]);
+  const canListGroups = currentUserHasPermissions(["view_minified_group"]);
+  const canListPermissions = currentUserHasPermissions(["view_minified_permission"]);
 
   const handleGetApiKey = () => {
     getApiKey(profile.username, password).then((response) => {
@@ -40,29 +49,35 @@ const Profile = () => {
         console.log(error);
       });
 
-    getMinifiedGroups()
-      .then((response) => {
-        setGroups(response);
-      })
-      .catch((error) => {
-        console.log(error);
-      });
+    if (canListGroups) {
+      getMinifiedGroups()
+        .then((response) => {
+          setGroups(response);
+        })
+        .catch((error) => {
+          console.log(error);
+        });
+    }
 
-    getMinifiedPermissions()
-      .then((response) => {
-        setPermissions(response);
-      })
-      .catch((error) => {
-        console.log(error);
-      });
+    if (canListPermissions) {
+      getMinifiedPermissions()
+        .then((response) => {
+          setPermissions(response);
+        })
+        .catch((error) => {
+          console.log(error);
+        });
+    }
 
-    getMinifiedPriority()
-      .then((response) => {
-        setPriorities(response);
-      })
-      .catch((error) => {
-        console.log(error);
-      });
+    if (canListPriorities) {
+      getMinifiedPriority()
+        .then((response) => {
+          setPriorities(response);
+        })
+        .catch((error) => {
+          console.log(error);
+        });
+    }
   }, []);
 
   return (
@@ -226,7 +241,7 @@ const Profile = () => {
                   ) : (
                     <></>
                   )}
-                  {profile.priority !== undefined ? (
+                  {canListPriorities && profile.priority !== undefined ? (
                     <tr>
                       <td>{t("ngen.priority_one")}</td>
                       <td>

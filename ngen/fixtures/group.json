@@ -2328,6 +2328,26 @@
         "view_outstandingtoken",
         "token_blacklist",
         "outstandingtoken"
+      ],
+      [
+        "view_userprofile",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "change_userprofile",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "view_minified_group",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "view_minified_permission",
+        "ngen",
+        "custompermissionsupport"
       ]
     ]
   }
@@ -2622,6 +2642,26 @@
         "view_taggeditem",
         "taggit",
         "taggeditem"
+      ],
+      [
+        "view_userprofile",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "change_userprofile",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "view_minified_group",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "view_minified_permission",
+        "ngen",
+        "custompermissionsupport"
       ]
     ]
   }
@@ -2751,6 +2791,26 @@
         "delete_taxonomy",
         "ngen",
         "taxonomy"
+      ],
+      [
+        "view_userprofile",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "change_userprofile",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "view_minified_group",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "view_minified_permission",
+        "ngen",
+        "custompermissionsupport"
       ]
     ]
   }
