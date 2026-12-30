@@ -1,4 +1,7 @@
-# Numbered after 0044, the other migration of this branch, which it follows.
+# Numbered 0045 on purpose: 0040 to 0043 are taken by branches open at the
+# same time, and this one only needs 0039. Whichever lands last adds the merge
+# migration. There is no 0044: the one this branch had was removed before it
+# was merged.
 
 from django.contrib.auth.management import create_permissions
 from django.db import migrations
@@ -85,7 +88,7 @@ class Migration(migrations.Migration):
     dependencies = [
         ("auth", "0012_alter_user_first_name_max_length"),
         ("contenttypes", "0002_remove_content_type_name"),
-        ("ngen", "0044_redact_audit_secrets"),
+        ("ngen", "0039_widen_email_message_ids"),
     ]
 
     operations = [

@@ -32,8 +32,9 @@ def hide_secrets_of_audit_entry(sender, instance=None, **kwargs):
     """
     The audit log masks a field by its first half and keeps the rest, which
     of a password hash is the digest itself: an entry is written with the
-    hidden fields of its model redacted whole, so neither the database nor
-    the admin site hold what the api does not show.
+    hidden fields of its model redacted whole, so from now on neither the
+    database nor the admin site hold what the api does not show. The entries
+    written before are left as they are.
     """
     if instance.content_type_id is None:
         return
