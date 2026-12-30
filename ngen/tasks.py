@@ -51,6 +51,11 @@ BOUNCE_NOTES_PER_RUN = 200
 BOUNCE_NOTE_PREFIX = "Bounce "
 
 
+def _error_summary(exc):
+    """Kind and message of an error on one bounded line, for a log record."""
+    return "%s: %s" % (type(exc).__name__, " ".join(str(exc).split())[:300])
+
+
 def _addresses(people):
     return {(p.get("email") or "").strip().lower() for p in people or [] if isinstance(p, dict)}
 
@@ -179,7 +184,9 @@ def _record_bounce_errors():
     is retried after its bounce arrived may still clear the note.)
 
     Never raises, whatever fails (it runs when the task is already ending): a
-    note left pending is retried by the next run.
+    note left pending is retried by the next run, and by every run after it
+    for as long as it fails (there is no limit). Each failed attempt is logged
+    as a warning.
     """
     EmailMessage = ngen.models.EmailMessage
     try:
@@ -189,8 +196,11 @@ def _record_bounce_errors():
             .order_by("id")[:BOUNCE_NOTES_PER_RUN]
         )
         originals = _bounced_originals(b.parent_message_id for b in pending)
-    except Exception:
-        logger.exception("retrieve_emails: could not read the pending bounce notes")
+    except Exception as exc:
+        logger.warning(
+            "retrieve_emails: could not read the pending bounce notes, will retry on the next run: %s",
+            _error_summary(exc),
+        )
         return
     for bounce in pending:
         original = originals.get(bounce.parent_message_id)
@@ -231,11 +241,17 @@ def _record_bounce_errors():
                     filter(None, [current.last_error, bounce.pending_bounce_note])
                 )
                 current.save(update_fields=["last_error"])
-        except Exception:
-            logger.exception(
-                "retrieve_emails: could not record bounce %s on message id=%s, will retry",
+        except Exception as exc:
+            # A warning on every failed attempt: the note is retried on every
+            # run, with no limit, and this is what tells that it is not
+            # getting written. Ids and cause only, nothing of the mail itself.
+            logger.warning(
+                "retrieve_emails: could not record bounce id=%s (%s) on message id=%s, "
+                "will retry on the next run: %s",
+                bounce.pk,
                 bounce.message_id,
                 original.id if original is not None else None,
+                _error_summary(exc),
             )
 
 

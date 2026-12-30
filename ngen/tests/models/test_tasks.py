@@ -908,6 +908,16 @@ class TestRetrieveEmails(TasksTestCase):
         lookup.assert_called_once()
         self.assertEqual(result["status"], "success")
 
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    def test_failure_reading_the_pending_notes_is_logged_as_a_warning(self, mock_client):
+        mock_client.return_value.fetch_unread_emails.return_value = []
+        with patch("ngen.tasks._bounced_originals", side_effect=DatabaseError("gone")):
+            with self.assertLogs("ngen.tasks", level="WARNING") as logs:
+                tasks.retrieve_emails()
+        self.assertEqual([r.levelname for r in logs.records], ["WARNING"])
+        self.assertIn("DatabaseError: gone", logs.records[0].getMessage())
+
     def _failing_note_save(self):
         """EmailMessage.save that fails, as the database would, when a note is written."""
         real_save = EmailMessage.save
@@ -954,6 +964,42 @@ class TestRetrieveEmails(TasksTestCase):
         self.assertEqual(EmailMessage.objects.get(message_id="<report@x>").last_error, note)
         self.assertIsNone(EmailMessage.objects.get(message_id="<bounce@mta>").pending_bounce_note)
         self.assertEqual(EmailMessage.objects.filter(message_id="<bounce@mta>").count(), 1)
+
+    @use_test_email_env()
+    @patch("ngen.tasks.EmailClient")
+    def test_every_failed_attempt_to_write_a_note_is_logged_as_a_warning(self, mock_client):
+        """
+        The note is retried on every run, with no limit: each attempt that
+        fails leaves a warning that tells the bounce, the message and the
+        cause, and nothing of the mail itself.
+        """
+        original = self._report(to=("a@fac1",))
+        bounce = self._bounce("<report@x>", ["a@fac1: 5.1.1 secret diagnostic"])
+        bounce.body = "secret body"
+
+        with self._failing_note_save():
+            for attempt in range(3):
+                with self.assertLogs("ngen.tasks", level="WARNING") as logs:
+                    self._fetch(mock_client, *([bounce] if attempt == 0 else []))
+                stored = EmailMessage.objects.get(message_id="<bounce@mta>")
+                self.assertEqual(len(logs.records), 1, logs.output)
+                record = logs.records[0]
+                self.assertEqual(record.levelname, "WARNING")
+                self.assertIsNone(record.exc_info)
+                message = record.getMessage()
+                self.assertIn("bounce id=%s (<bounce@mta>)" % stored.pk, message)
+                self.assertIn("message id=%s" % original.pk, message)
+                self.assertIn("DatabaseError: deadlock detected", message)
+                self.assertIn("will retry", message)
+                self.assertNotIn("secret", message)
+                self.assertNotIn("a@fac1", message)
+                self.assertIsNotNone(stored.pending_bounce_note)  # still to be retried
+
+        # once it works, the note is written and nothing more is logged
+        with self.assertNoLogs("ngen.tasks", level="WARNING"):
+            self._fetch(mock_client)
+        original.refresh_from_db()
+        self.assertEqual(original.last_error, "Bounce <bounce@mta>: a@fac1: 5.1.1 secret diagnostic")
 
     @use_test_email_env()
     @patch("ngen.tasks.EmailClient")
