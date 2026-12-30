@@ -14,7 +14,8 @@ const as = ({ permissions = [], is_staff = false, is_superuser = false }) => {
   user = { permissions, is_staff, is_superuser };
 };
 
-// What the shipped groups hold of what the dashboard looks at
+// What the shipped groups hold of what the dashboard looks at; the network
+// admin, as the group is once its permissions are fixed in the api
 const INCIDENT_RESPONDER = ["view_dashboard", "view_event", "view_case", "view_contact"];
 const NETWORK_ADMIN = [
   "view_dashboard",
@@ -82,6 +83,14 @@ describe("dashboardBasePath", () => {
   it("is empty in every section for a superuser", () => {
     as({ is_superuser: true });
     expect(prefixes()).toEqual({ events: "", feeds: "", cases: "", entities: "" });
+  });
+
+  it("is the network admin prefix for a section that does not exist, whoever asks", () => {
+    as({ permissions: ANALYST });
+    expect(dashboardBasePath()).toBe("/networkadmin");
+    expect(dashboardBasePath("case")).toBe("/networkadmin");
+    as({ is_superuser: true });
+    expect(dashboardBasePath("network_entities")).toBe("/networkadmin");
   });
 });
 

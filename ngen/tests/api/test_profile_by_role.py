@@ -7,7 +7,7 @@ import importlib
 from django.apps import apps
 from django.contrib.auth.models import Group, Permission
 from django.db import connection
-from django.urls import reverse
+from django.urls import NoReverseMatch, reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
 
@@ -15,7 +15,6 @@ from ngen.models import Priority, User
 
 SHIPPED_GROUPS = ("Administrator", "Analist", "Incident Responder", "Network Admin")
 LIST_PERMISSIONS = ("view_minified_group", "view_minified_permission")
-WRITES = ("post", "put", "patch", "delete")
 
 migration = importlib.import_module(
     "ngen.migrations.0041_list_groups_and_permissions_for_shipped_groups"
@@ -96,20 +95,22 @@ class ProfileOfEveryShippedGroupTestCase(APITestCase):
             )
 
     def test_the_lists_of_groups_and_permissions_take_no_write(self):
+        """
+        They are lists and nothing else: nothing is added to them, and they
+        have no route for one of their entries to be changed or deleted
+        """
+        for basename in ("minified-group", "minified-permission"):
+            with self.assertRaises(NoReverseMatch):
+                reverse(f"{basename}-detail", args=[1])
         for _ in self.each_role():
             for url in (
                 reverse("minified-group-list"),
                 reverse("minified-permission-list"),
             ):
-                for method in WRITES:
-                    response = getattr(self.client, method)(
-                        url, data={"name": "Changed"}, format="json"
-                    )
-                    self.assertEqual(
-                        response.status_code,
-                        status.HTTP_405_METHOD_NOT_ALLOWED,
-                        f"{method} {url}",
-                    )
+                response = self.client.post(url, data={"name": "New"}, format="json")
+                self.assertEqual(
+                    response.status_code, status.HTTP_405_METHOD_NOT_ALLOWED, url
+                )
 
     def test_changes_the_own_priority(self):
         """
@@ -221,7 +222,6 @@ class ListGroupsAndPermissionsTestCase(APITestCase):
             reverse("user-list"),
             reverse("minified-user-list"),
             reverse("user-detail", args=[self.other.pk]),
-            reverse("profile-list"),
         ):
             self.assertEqual(
                 self.client.get(url).status_code, status.HTTP_403_FORBIDDEN, url

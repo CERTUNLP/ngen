@@ -4,9 +4,10 @@ import { cleanup, render, screen } from "@testing-library/react";
 import Profile from "./Profile";
 
 /**
- * Every user opens their profile and reads their own groups and permissions
- * in it: the profile tells them by url and the two lists name them. The name
- * of the priority comes from a catalog not every user may list.
+ * Every user opens their profile and finds their own groups and permissions
+ * in it: the profile tells them by url and two lists, which every shipped
+ * group may read, name them. The name of the priority comes from a catalog
+ * not every user may list.
  */
 
 let permissions;
@@ -52,8 +53,8 @@ describe("Profile", () => {
     vi.clearAllMocks();
   });
 
-  it("names the groups and the permissions of the user, whatever they hold", async () => {
-    permissions = ["view_userprofile", "change_userprofile"];
+  it("names the groups and the permissions of a user of a shipped group", async () => {
+    permissions = ["view_userprofile", "change_userprofile", "view_minified_group", "view_minified_permission"];
     render(<Profile />);
     expect(await screen.findByDisplayValue("someone")).toBeTruthy();
     expect(await screen.findByDisplayValue("Network Admin")).toBeTruthy();
@@ -63,8 +64,19 @@ describe("Profile", () => {
     expect(screen.getByText("ngen.password")).toBeTruthy();
   });
 
-  it("does not ask for the priorities the user may not list, nor shows the row", async () => {
+  it("shows the rows of groups and permissions, without asking for the lists, to who may not list them", async () => {
     permissions = ["view_userprofile", "change_userprofile"];
+    render(<Profile />);
+    expect(await screen.findByDisplayValue("someone")).toBeTruthy();
+    expect(screen.getByText("w.groups")).toBeTruthy();
+    expect(screen.getByText("w.permissions")).toBeTruthy();
+    expect(getMinifiedGroups).not.toHaveBeenCalled();
+    expect(getMinifiedPermissions).not.toHaveBeenCalled();
+    expect(screen.queryByDisplayValue("Network Admin")).toBeNull();
+  });
+
+  it("does not ask for the priorities the user may not list, nor shows the row", async () => {
+    permissions = ["view_userprofile", "change_userprofile", "view_minified_group", "view_minified_permission"];
     render(<Profile />);
     expect(await screen.findByDisplayValue("Network Admin")).toBeTruthy();
     expect(getMinifiedPriority).not.toHaveBeenCalled();
