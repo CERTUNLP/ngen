@@ -102,10 +102,12 @@ const TableAnalyzer = ({ list, loading, order, setOrder, onDeleted }) => {
                     onClick={() => handleTest(analyzer)}
                     disabled={testingUrl === analyzer.url || !analyzer.enabled}
                     title={t("ngen.analyzer.test_connection")}
+                    permissions="add_analyzer"
                   />
                   <CrudButton
                     type="delete"
                     onClick={() => { setSelectedAnalyzer(analyzer); setModalDelete(true); }}
+                    permissions="delete_analyzer"
                   />
                 </td>
               </tr>
