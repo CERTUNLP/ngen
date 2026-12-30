@@ -137,9 +137,20 @@ const validateContact = (contact) => {
   return null;
 };
 
-// The api trims what it is sent before it checks it, and so does this
+// The api trims what it is sent before it checks it, with what python takes
+// for a space. That is not what String.trim() takes: the browser also removes
+// a byte order mark, which the api leaves in place and then refuses, and keeps
+// five separators the api removes. The form checks, compares and sends the
+// address trimmed the way the api will trim it
+const PYTHON_SPACE = "\\t\\n\\x0b\\f\\r\\x1c-\\x1f \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
+const PYTHON_SPACE_AROUND = new RegExp(`^[${PYTHON_SPACE}]+|[${PYTHON_SPACE}]+$`, "g");
+
+const trimContactUsername = (username) => {
+  return typeof username === "string" ? username.replace(PYTHON_SPACE_AROUND, "") : username;
+};
+
 const validateContactMail = (contactMail) => {
-  return typeof contactMail === "string" && validateContactEmailAddress(contactMail.trim());
+  return typeof contactMail === "string" && validateContactEmailAddress(trimContactUsername(contactMail));
 };
 
 const validateContactPhone = (contactPhone) => {
@@ -158,7 +169,13 @@ const validateContactTelegram = (contactTelegram) => {
 // address. The backend still saves it when neither its address nor its type
 // change, so that the rest of it can be edited, and the form does the same
 const isContactUsernameUntouched = (contact, type, original) => {
-  return !!original && type === "email" && original.type === "email" && original.username !== undefined && contact === original.username;
+  return (
+    !!original &&
+    type === "email" &&
+    original.type === "email" &&
+    original.username !== undefined &&
+    trimContactUsername(contact) === original.username
+  );
 };
 
 export {
@@ -168,6 +185,7 @@ export {
   validateContactMail,
   validateContactEmailAddress,
   isContactUsernameUntouched,
+  trimContactUsername,
   validateContactPhone,
   validateContactURI,
   validateContactTelegram

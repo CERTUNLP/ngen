@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isContactUsernameUntouched, validateContactEmailAddress, validateContactMail } from "./contact";
+import { isContactUsernameUntouched, trimContactUsername, validateContactEmailAddress, validateContactMail } from "./contact";
 
 /**
  * The form takes the address of an email contact with the rule the backend
@@ -96,6 +96,26 @@ describe("the address of an email contact", () => {
     expect(validateContactMail("mesa @example.com")).toBe(false);
   });
 
+  it("trims the address with what the api takes for a space", () => {
+    // every character python strips, on both sides
+    const spaces =
+      "\t\n\x0b\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000";
+    expect(spaces.length).toBe(29);
+    expect(trimContactUsername(`${spaces}mesa@example.com${spaces}`)).toBe("mesa@example.com");
+    expect(trimContactUsername("mesa de ayuda")).toBe("mesa de ayuda");
+    expect(trimContactUsername(undefined)).toBe(undefined);
+    // a separator the browser would keep: the api removes it, and so does the form
+    expect("mesa@example.com\x1f".trim()).toBe("mesa@example.com\x1f");
+    expect(validateContactMail("mesa@example.com\x1f")).toBe(true);
+    // a byte order mark, which the browser would remove: the api keeps it and
+    // refuses the address, so the form refuses it instead of sending it
+    expect("\ufeffmesa@example.com".trim()).toBe("mesa@example.com");
+    expect(trimContactUsername("\ufeffmesa@example.com")).toBe("\ufeffmesa@example.com");
+    expect(validateContactMail("\ufeffmesa@example.com")).toBe(false);
+    // neither is a zero width space a space
+    expect(validateContactMail("\u200bmesa@example.com")).toBe(false);
+  });
+
   it("refuses what only the former rule of the form took", () => {
     // letters of its own before the @, a domain that begins with a hyphen
     // and anything at all between quotes
@@ -108,6 +128,8 @@ describe("the address of an email contact", () => {
     const stored = { username: "mesa de ayuda", type: "email" };
     expect(validateContactMail(stored.username)).toBe(false);
     expect(isContactUsernameUntouched("mesa de ayuda", "email", stored)).toBe(true);
+    // spaces around it are not a change: the api compares what it trimmed
+    expect(isContactUsernameUntouched(" mesa de ayuda\n", "email", stored)).toBe(true);
     // the address or the type changed: it is checked again
     expect(isContactUsernameUntouched("mesa", "email", stored)).toBe(false);
     expect(isContactUsernameUntouched("Mesa de ayuda", "email", stored)).toBe(false);
