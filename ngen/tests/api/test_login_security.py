@@ -8,7 +8,6 @@ from django.test import override_settings
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APIRequestFactory, APITestCase
-from rest_framework.throttling import ScopedRateThrottle
 
 from rest_framework_simplejwt.token_blacklist.models import (
     BlacklistedToken,
@@ -19,6 +18,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from ngen.models import User
 from ngen.services.client_address import client_address
 from ngen.services.login_attempts import LoginAttemptLimiter
+from ngen.throttling import ClientAddressScopedRateThrottle
 from project.settings import _login_num_proxies, _num_proxies
 
 
@@ -134,6 +134,13 @@ class TestLoginAttempts(APITestCase):
             (2, "6.6.6.6, 1.2.3.4, 10.0.0.9", "1.2.3.4"),
             # fewer entries than proxies: the first one there is
             (2, "1.2.3.4", "1.2.3.4"),
+            # an entry that is no address: the connection
+            (1, "", connection),
+            (1, " ", connection),
+            (1, "1.2.3.4, ", connection),
+            (2, ", 10.0.0.9", connection),
+            # addresses are taken as written
+            (1, "6.6.6.6, 2001:db8::1", "2001:db8::1"),
         ]
         for num_proxies, forwarded, expected in cases:
             with self.subTest(num_proxies=num_proxies, forwarded=forwarded):
@@ -142,18 +149,26 @@ class TestLoginAttempts(APITestCase):
                     extra["HTTP_X_FORWARDED_FOR"] = forwarded
                 request = APIRequestFactory().post("/api/token/", **extra)
                 with self.proxies(num_proxies):
-                    throttled = ScopedRateThrottle().get_ident(request)
+                    throttled = ClientAddressScopedRateThrottle().get_ident(request)
                     counted = LoginAttemptLimiter("someone", request).ip
                 self.assertEqual(throttled, expected)
                 self.assertEqual(counted, expected)
-                self.assertEqual(client_address(request, num_proxies), expected)
+                with self.proxies(num_proxies):
+                    self.assertEqual(client_address(request), expected)
+
+    def test_the_views_are_throttled_by_that_address(self):
+        from rest_framework.settings import api_settings
+
+        self.assertEqual(
+            api_settings.DEFAULT_THROTTLE_CLASSES, [ClientAddressScopedRateThrottle]
+        )
 
     def test_a_client_cannot_choose_its_address_with_the_header(self):
         # behind the nginx of the stack: whatever the client writes in the
         # header, nginx appends the address it really came from
         real = "1.2.3.4"
         with self.proxies(1):
-            for attempt in range(10):
+            for attempt in range(settings.LOGIN_MAX_ATTEMPTS):
                 self.login(
                     f"wrong{attempt}",
                     REMOTE_ADDR="172.18.0.2",
@@ -176,7 +191,7 @@ class TestLoginAttempts(APITestCase):
 
     def test_without_a_proxy_the_header_is_not_looked_at(self):
         with self.proxies(0):
-            for attempt in range(10):
+            for attempt in range(settings.LOGIN_MAX_ATTEMPTS):
                 self.login(
                     f"wrong{attempt}",
                     REMOTE_ADDR="1.2.3.4",
@@ -222,6 +237,12 @@ class TestLoginAttempts(APITestCase):
             (("false", None), 0, True),
             (("false", "1"), 1, True),
             (("false", "0"), 0, True),
+            # the values the old variable took for yes, and anything else
+            (("yes", None), 1, True),
+            (("1", None), 1, True),
+            (("0", None), 0, True),
+            (("banana", None), 0, True),
+            ((" ", None), 1, False),
         ]
         for (legacy, num_proxies), expected, warns in cases:
             with self.subTest(legacy=legacy, num_proxies=num_proxies):
@@ -241,19 +262,21 @@ class TestLoginAttempts(APITestCase):
                         warnings.simplefilter("always")
                         result = _login_num_proxies(_num_proxies())
                 self.assertEqual(result, expected)
-                messages = [str(w.message) for w in caught]
-                self.assertEqual(
-                    any("NGEN_LOGIN_TRUST_FORWARDED_FOR" in m for m in messages), warns
-                )
-                if warns:
-                    self.assertTrue(
-                        all(issubclass(w.category, FutureWarning) for w in caught)
-                    )
-                    self.assertIn("NGEN_NUM_PROXIES", messages[0])
+                ours = [
+                    w
+                    for w in caught
+                    if "NGEN_LOGIN_TRUST_FORWARDED_FOR" in str(w.message)
+                ]
+                self.assertEqual(len(ours), 1 if warns else 0)
+                for warning in ours:
+                    self.assertTrue(issubclass(warning.category, FutureWarning))
+                    self.assertIn("NGEN_NUM_PROXIES", str(warning.message))
 
     def test_the_stack_reads_both_from_the_same_setting(self):
         self.assertEqual(settings.REST_FRAMEWORK["NUM_PROXIES"], settings.NUM_PROXIES)
-        if not os.environ.get("NGEN_LOGIN_TRUST_FORWARDED_FOR", "").strip():
+        if os.environ.get("NGEN_LOGIN_TRUST_FORWARDED_FOR", "").strip():
+            self.assertIn(settings.LOGIN_NUM_PROXIES, [0, settings.NUM_PROXIES])
+        else:
             self.assertEqual(settings.LOGIN_NUM_PROXIES, settings.NUM_PROXIES)
 
     # DRF reads the rates once, when it is imported, so overriding the setting
@@ -539,7 +562,9 @@ class TestRefreshThrottle(APITestCase):
         for _ in range(3):
             self.assertEqual(self.refresh().status_code, status.HTTP_200_OK)
 
-        self.assertEqual(self.refresh().status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertEqual(
+            self.refresh().status_code, status.HTTP_429_TOO_MANY_REQUESTS
+        )
 
     @patch.dict(
         "rest_framework.throttling.SimpleRateThrottle.THROTTLE_RATES",
@@ -551,7 +576,9 @@ class TestRefreshThrottle(APITestCase):
         for _ in range(3):
             self.assertEqual(self.refresh().status_code, status.HTTP_200_OK)
 
-        response = self.client.post(reverse("token-refresh"), data={"refresh": token})
+        response = self.client.post(
+            reverse("token-refresh"), data={"refresh": token}
+        )
 
         self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
 

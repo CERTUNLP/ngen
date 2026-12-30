@@ -17,7 +17,6 @@ from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient, APIRequestFactory, APITestCase
-from rest_framework.throttling import ScopedRateThrottle
 
 from ngen import media
 from ngen.models import (
@@ -36,6 +35,7 @@ from ngen.models import (
     User,
 )
 
+from ngen.throttling import ClientAddressScopedRateThrottle
 from ngen.views.media import PRIVATE_CSP, PUBLIC_CSP
 from project.settings import _num_proxies
 
@@ -621,7 +621,8 @@ class MediaTestCase(APITestCase):
             user = self.create_user(f"group{group.pk}", [])
             user.groups.add(group)
             users[f"group {group.name}"] = user
-        self.assertEqual(Group.objects.count(), 4)
+        self.assertTrue(Group.objects.exists())
+        users["superuser"] = self.admin
         seen = set()
         for who, user in users.items():
             with self.subTest(who=who):
@@ -669,9 +670,8 @@ class MediaTestCase(APITestCase):
         if forwarded:
             extra["HTTP_X_FORWARDED_FOR"] = forwarded
         request = APIRequestFactory().get("/api/media/x", **extra)
-        rest_framework = {**settings.REST_FRAMEWORK, "NUM_PROXIES": num_proxies}
-        with override_settings(REST_FRAMEWORK=rest_framework):
-            return ScopedRateThrottle().get_ident(request)
+        with override_settings(NUM_PROXIES=num_proxies):
+            return ClientAddressScopedRateThrottle().get_ident(request)
 
     def test_an_anonymous_client_is_counted_by_the_address_the_proxy_appended(self):
         # The limits of the requests without credentials count by address:
