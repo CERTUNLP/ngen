@@ -109,6 +109,7 @@
   "ngen.auth.session_expired": "Su sesión ha expirado",
   "ngen.auth.sso.error": "Error al iniciar sesión con SSO. Vuelva a intentarlo.",
   "ngen.auth.sso.expired": "Su sesión de inicio con SSO expiró. Vuelva a intentarlo.",
+  "ngen.auth.sso.throttled": "Demasiados intentos de inicio de sesión con SSO. Espere un momento y vuelva a intentarlo.",
   "ngen.cancel": "Cancelar",
   "ngen.case.addto": "Agregar a un caso",
   "ngen.case.close": "Cerrar caso",

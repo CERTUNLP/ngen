@@ -10,7 +10,11 @@ import Loader from "../../../components/Loader/Loader";
 
 // The backend sends a reason in the fragment when the login cannot go on (an
 // expired or mismatched state): turn it into the message the login screen shows
-const ssoErrorMessage = (t, reason) => (reason === "expired" ? t("ngen.auth.sso.expired") : t("ngen.auth.sso.error"));
+const ssoErrorMessage = (t, reason) => {
+  if (reason === "expired") return t("ngen.auth.sso.expired");
+  if (reason === "throttled") return t("ngen.auth.sso.throttled");
+  return t("ngen.auth.sso.error");
+};
 
 // Where to go after the login comes in the fragment, which is whatever the link
 // that brought the browser here says: only a path of this application is taken
@@ -60,6 +64,8 @@ const SsoCallback = () => {
       body: JSON.stringify({ code: exchangeCode })
     })
       .then((res) => {
+        // Asking too often is refused with a 429: it has its own message
+        if (res.status === 429) throw Object.assign(new Error("Exchange throttled"), { reason: "throttled" });
         if (!res.ok) throw new Error("Exchange failed");
         return res.json();
       })
@@ -78,7 +84,7 @@ const SsoCallback = () => {
       })
       .catch((error) => {
         console.error("SSO exchange error:", error);
-        setAlert(t("ngen.auth.sso.error"), "error");
+        setAlert(ssoErrorMessage(t, error.reason), "error");
         navigate("/login", { replace: true });
       });
   }, [navigate, t]);

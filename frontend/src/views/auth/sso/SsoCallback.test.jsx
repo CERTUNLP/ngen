@@ -63,6 +63,16 @@ describe("SsoCallback", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("says there were too many attempts when the login was throttled", () => {
+    landWith("#error=throttled");
+
+    expect(setAlert).toHaveBeenCalledTimes(1);
+    expect(setAlert).toHaveBeenCalledWith("translated:ngen.auth.sso.throttled", "error");
+    expect(navigate).toHaveBeenCalledWith("/login", { replace: true });
+    // Nothing is asked of the api: saying so costs nothing of the rate
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("gives the general message for any other reason", () => {
     landWith("#error=invalid");
 
@@ -92,6 +102,18 @@ describe("SsoCallback", () => {
 
     await waitFor(() => expect(navigate).toHaveBeenCalledWith("/login", { replace: true }));
     expect(setAlert).toHaveBeenCalledWith("translated:ngen.auth.sso.error", "error");
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("says there were too many attempts when the exchange is throttled", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    fetch.mockResolvedValue({ ok: false, status: 429 });
+
+    landWith("#code=abc");
+
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith("/login", { replace: true }));
+    expect(setAlert).toHaveBeenCalledWith("translated:ngen.auth.sso.throttled", "error");
+    expect(fetch).toHaveBeenCalledTimes(1);
     expect(dispatch).not.toHaveBeenCalled();
   });
 
