@@ -195,7 +195,7 @@ REST_FRAMEWORK = {
     ),
     "EXCEPTION_HANDLER": "ngen.exceptions.django_error_handler",
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
-    "DEFAULT_THROTTLE_CLASSES": ["rest_framework.throttling.ScopedRateThrottle"],
+    "DEFAULT_THROTTLE_CLASSES": ["ngen.throttling.ClientAddressScopedRateThrottle"],
     # Only the endpoints that carry a throttle_scope are limited: the ones that
     # can be reached without credentials and cost something to answer
     "DEFAULT_THROTTLE_RATES": {

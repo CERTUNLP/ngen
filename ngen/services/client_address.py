@@ -9,9 +9,11 @@ def client_address(request, num_proxies=None):
     Behind reverse proxies the connection is theirs, and each of them appends
     the address it got the request from to X-Forwarded-For. The client is the
     entry settings.NUM_PROXIES places from the end; whatever comes before it
-    is what the client chose to send, and is not looked at. It is the rule
-    the throttles of rest_framework follow with the same setting, so both
-    see the same address.
+    is what the client chose to send, and is not looked at. An entry that is
+    empty is no address: the one of the connection is used.
+
+    This is the only place that reads the header: the throttles go through it
+    (ngen.throttling) and so does the count of failed logins.
     """
     if request is None:
         return ""
