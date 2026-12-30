@@ -60,7 +60,12 @@ const EditContact = () => {
 
   const editContact = () => {
     patchContact(contact.url, supportedName, supportedContact, supportedKey, selectType, selectRol, supportedPriority, users)
-      .then((response) => {})
+      .then((response) => {
+        // what was saved is now the stored contact the form compares with
+        if (response?.data) {
+          setContact(response.data);
+        }
+      })
       .catch(() => {
         setShowAlert(true);
       });
@@ -92,6 +97,7 @@ const EditContact = () => {
                 setType={setSelectType}
                 contact={supportedContact}
                 setContact={setSupportedContact}
+                original={contact}
                 keypgp={supportedKey}
                 setKey={setSupportedKey}
                 ifConfirm={editContact}

@@ -536,6 +536,11 @@
         "contact"
       ],
       [
+        "view_contact_networks",
+        "ngen",
+        "contact"
+      ],
+      [
         "view_contact_network_admin",
         "ngen",
         "contact"
@@ -1711,6 +1716,11 @@
       ],
       [
         "view_contact",
+        "ngen",
+        "contact"
+      ],
+      [
+        "view_contact_networks",
         "ngen",
         "contact"
       ],

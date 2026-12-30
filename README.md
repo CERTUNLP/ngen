@@ -103,3 +103,15 @@ Important environment variables:
 
 - EMAIL_HOST: The host to use for sending email.
 - EMAIL_PORT: The port to use for the SMTP server. 
+
+### Integrations: a contact's networks by email
+
+Another system that holds people's emails can ask ngen which networks a contact is responsible for, to authorize its own users with ngen's constituency:
+
+```
+GET /api/contact/networks/?email=soporte@cert.unlp.edu.ar
+```
+
+It answers the contact (name, username, type, role, priority and `priority_severity`, the number behind the name of the priority, both `null` for a contact without one) and the active networks it is directly attached to (`cidr`, `domain`, `type` and its entity), or 404 when no email contact matches whole, ignoring case; an `email` that is missing, longer than 255 characters or not a well formed address is a 400, so a contact whose username is not one cannot be looked up. An email contact is only loaded with such an address, in the form and in the api, but one loaded before that rule may still carry something else. Subnetworks are implied by the networks returned and are not listed.
+
+Give the calling system an account of its own with just the permission `Can look up a contact and its active networks by email` (`ngen.view_contact_networks`) and an API token from `POST /api/token/simple/` with its credentials, to be sent as `Authorization: Token <key>`. The Administrator and Analist roles have the permission too. The lookup is rate limited per account (`NGEN_THROTTLE_CONTACT_NETWORKS`, default `120/min`).

@@ -1,6 +1,7 @@
 import apiInstance from "../api";
 import setAlert from "../../utils/setAlert";
 import { COMPONENT_URL, PAGE } from "../../config/constant";
+import { trimContactUsername } from "../../utils/validators/contact";
 
 const getContacts = (currentPage, filters, order, asNetworkAdmin) => {
   let messageError = `No se ha recuperado la informacion de contactos. `;
@@ -58,7 +59,8 @@ const postContact = (name, username, public_key, type, role, priority, users = [
   return apiInstance
     .post(COMPONENT_URL.contact, {
       name: name,
-      username: username,
+      // trimmed as the api trims it, so that what was checked is what is sent
+      username: trimContactUsername(username),
       public_key: public_key,
       type: type,
       role: role,
@@ -90,7 +92,8 @@ const putContact = (url, name, username, public_key, type, role, priority, users
   return apiInstance
     .put(url, {
       name: name,
-      username: username,
+      // trimmed as the api trims it, so that what was checked is what is sent
+      username: trimContactUsername(username),
       public_key: public_key,
       type: type,
       role: role,
@@ -115,7 +118,8 @@ const patchContact = (url, name, username, public_key, type, role, priority, use
   return apiInstance
     .patch(url, {
       name: name,
-      username: username,
+      // trimmed as the api trims it, so that what was checked is what is sent
+      username: trimContactUsername(username),
       public_key: public_key,
       type: type,
       role: role,

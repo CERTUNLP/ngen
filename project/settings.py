@@ -177,6 +177,9 @@ REST_FRAMEWORK = {
         "register": os.environ.get("NGEN_THROTTLE_REGISTER", "5/hour"),
         "sso": os.environ.get("NGEN_THROTTLE_SSO", "30/min"),
         "export": os.environ.get("NGEN_THROTTLE_EXPORT", "5/hour"),
+        # Looking a contact up by email tells whether that email is known: it
+        # is counted per account, which is what an integration gets
+        "contact_networks": os.environ.get("NGEN_THROTTLE_CONTACT_NETWORKS", "120/min"),
     },
 }
 
