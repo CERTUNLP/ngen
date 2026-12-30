@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { Card, Col, Row } from "react-bootstrap";
+import { useNavigate } from "react-router-dom";
 import { postContact } from "../../api/services/contacts";
 import FormCreateContact from "./components/FormCreateContact";
 import Alert from "../../components/Alert/Alert";
@@ -15,6 +16,7 @@ const CreateContact = () => {
   const [selectType, setSelectType] = useState("");
   const [users, setUsers] = useState([]);
   const { t } = useTranslation();
+  const navigate = useNavigate();
 
   //Alert
   const [showAlert, setShowAlert] = useState(false);
@@ -60,7 +62,7 @@ const CreateContact = () => {
                 keypgp={supportedKey}
                 setKey={setSupportedKey}
                 ifConfirm={createContact}
-                ifCancel={() => (window.location.href = "/contacts")}
+                ifCancel={() => navigate(-1)}
               />
             </Card.Body>
           </Card>
