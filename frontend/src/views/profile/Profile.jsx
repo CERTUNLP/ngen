@@ -25,11 +25,8 @@ const Profile = () => {
 
   const { t } = useTranslation();
 
-  // The profile tells its priority, groups and permissions by url; the names
-  // come from catalogs not every user may list, and are shown to who may
+  // The name of the priority comes from a catalog not every user may list
   const canListPriorities = currentUserHasPermissions(["view_minified_priority"]);
-  const canListGroups = currentUserHasPermissions(["view_minified_group"]);
-  const canListPermissions = currentUserHasPermissions(["view_minified_permission"]);
 
   const handleGetApiKey = () => {
     getApiKey(profile.username, password).then((response) => {
@@ -47,25 +44,21 @@ const Profile = () => {
         console.log(error);
       });
 
-    if (canListGroups) {
-      getMinifiedGroups()
-        .then((response) => {
-          setGroups(response);
-        })
-        .catch((error) => {
-          console.log(error);
-        });
-    }
+    getMinifiedGroups()
+      .then((response) => {
+        setGroups(response);
+      })
+      .catch((error) => {
+        console.log(error);
+      });
 
-    if (canListPermissions) {
-      getMinifiedPermissions()
-        .then((response) => {
-          setPermissions(response);
-        })
-        .catch((error) => {
-          console.log(error);
-        });
-    }
+    getMinifiedPermissions()
+      .then((response) => {
+        setPermissions(response);
+      })
+      .catch((error) => {
+        console.log(error);
+      });
 
     if (canListPriorities) {
       getMinifiedPriority()
@@ -254,7 +247,7 @@ const Profile = () => {
                     <></>
                   )}
 
-                  {canListGroups && profile.groups !== undefined && profile.groups.length >= 0 ? (
+                  {profile.groups !== undefined && profile.groups.length >= 0 ? (
                     <tr>
                       <td>{t("w.groups")}</td>
                       <td>
@@ -266,7 +259,7 @@ const Profile = () => {
                   ) : (
                     <></>
                   )}
-                  {canListPermissions && profile.user_permissions !== undefined && profile.user_permissions.length >= 0 ? (
+                  {profile.user_permissions !== undefined && profile.user_permissions.length >= 0 ? (
                     <tr>
                       <td>{t("w.permissions")}</td>
                       <td>

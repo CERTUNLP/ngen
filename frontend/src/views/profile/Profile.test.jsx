@@ -4,9 +4,9 @@ import { cleanup, render, screen } from "@testing-library/react";
 import Profile from "./Profile";
 
 /**
- * Every user opens their profile, but the names of the priority, the groups
- * and the permissions come from catalogs not every user may list: they are
- * asked for, and shown, only to who may.
+ * Every user opens their profile and reads their own groups and permissions
+ * in it: the profile tells them by url and the two lists name them. The name
+ * of the priority comes from a catalog not every user may list.
  */
 
 let permissions;
@@ -52,32 +52,29 @@ describe("Profile", () => {
     vi.clearAllMocks();
   });
 
-  it("asks for no catalog the user may not list, and shows the rest", async () => {
+  it("names the groups and the permissions of the user, whatever they hold", async () => {
     permissions = ["view_userprofile", "change_userprofile"];
     render(<Profile />);
     expect(await screen.findByDisplayValue("someone")).toBeTruthy();
-    expect(getMinifiedGroups).not.toHaveBeenCalled();
-    expect(getMinifiedPermissions).not.toHaveBeenCalled();
-    expect(getMinifiedPriority).not.toHaveBeenCalled();
-    expect(screen.queryByText("w.groups")).toBeNull();
-    expect(screen.queryByText("w.permissions")).toBeNull();
-    expect(screen.queryByText("ngen.priority_one")).toBeNull();
+    expect(await screen.findByDisplayValue("Network Admin")).toBeTruthy();
+    expect(await screen.findByDisplayValue("Some permission")).toBeTruthy();
+    expect(screen.getByText("w.groups")).toBeTruthy();
+    expect(screen.getByText("w.permissions")).toBeTruthy();
     expect(screen.getByText("ngen.password")).toBeTruthy();
   });
 
-  it("names the priority, the groups and the permissions to who may list them", async () => {
-    permissions = ["view_userprofile", "view_minified_group", "view_minified_permission", "view_minified_priority"];
+  it("does not ask for the priorities the user may not list, nor shows the row", async () => {
+    permissions = ["view_userprofile", "change_userprofile"];
     render(<Profile />);
     expect(await screen.findByDisplayValue("Network Admin")).toBeTruthy();
-    expect(await screen.findByDisplayValue("Some permission")).toBeTruthy();
-    expect(await screen.findByDisplayValue("High")).toBeTruthy();
+    expect(getMinifiedPriority).not.toHaveBeenCalled();
+    expect(screen.queryByText("ngen.priority_one")).toBeNull();
   });
 
-  it("asks only for the catalogs the user may list", async () => {
+  it("names the priority to who may list them", async () => {
     permissions = ["view_userprofile", "view_minified_priority"];
     render(<Profile />);
     expect(await screen.findByDisplayValue("High")).toBeTruthy();
-    expect(getMinifiedGroups).not.toHaveBeenCalled();
-    expect(screen.queryByText("w.groups")).toBeNull();
+    expect(screen.getByText("ngen.priority_one")).toBeTruthy();
   });
 });
