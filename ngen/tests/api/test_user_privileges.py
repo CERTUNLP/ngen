@@ -15,6 +15,7 @@ from django.contrib import admin
 from django.contrib.auth.models import Group, Permission
 from django.core.cache import cache
 from django.db import connection
+from django.db.migrations.loader import MigrationLoader
 from django.db.models import Q
 from django.test import RequestFactory, SimpleTestCase
 from rest_framework.authtoken.models import Token
@@ -26,7 +27,18 @@ from rest_framework_simplejwt.token_blacklist.models import (
 )
 from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
-from ngen.models import Analyzer, User
+from ngen import tasks
+from ngen.models import (
+    Analyzer,
+    AnalyzerMapping,
+    Event,
+    EventAnalysis,
+    Feed,
+    Priority,
+    Taxonomy,
+    Tlp,
+    User,
+)
 from ngen.serializers.auth import UserSerializer, users_within_reach
 from ngen.tokens import SessionRefreshToken
 from ngen.utils import mask_secrets
@@ -502,46 +514,33 @@ class TestUserAdministration(APITestCase):
                 self.assertNotIn("k-new", body)
                 self.assertIn("password", body)
                 self.assertIn("Logged", body)
-
-    def test_the_migration_redacts_what_was_logged_before(self):
-        from django.contrib.contenttypes.models import ContentType
-
-        logged = {
-            "password": ["pbkdf2_sha256$old", "pbkdf2_sha256$new"],
-            "api_key": ["k-old", "k-new"],
-            "first_name": ["", "Logged"],
-        }
+        # and the config of an analyzer, which the entries of before hold whole
+        analyzer = Analyzer.objects.create(
+            name="logged", type="kintun", config={"host": "h", "api_key": "k"}
+        )
         entry = LogEntry.objects.create(
-            content_type=ContentType.objects.get_for_model(User),
-            object_pk=str(self.target.pk),
-            object_id=self.target.pk,
-            object_repr="target",
+            content_type=ContentType.objects.get_for_model(Analyzer),
+            object_pk=str(analyzer.pk),
+            object_id=analyzer.pk,
+            object_repr="logged",
             action=LogEntry.Action.UPDATE,
-            changes=json.dumps(logged),
+            changes=json.dumps(
+                {
+                    "config": [
+                        "{'api_key': 's3cret-old'}",
+                        "{'api_key': 's3cret-new'}",
+                    ],
+                    "name": ["old", "logged"],
+                }
+            ),
             actor=self.superuser,
         )
-        untouched = LogEntry.objects.create(
-            content_type=ContentType.objects.get_for_model(Group),
-            object_pk="1",
-            object_id=1,
-            object_repr="group",
-            action=LogEntry.Action.UPDATE,
-            changes=json.dumps({"password": ["not", "ours"]}),
-            actor=self.superuser,
-        )
-        migration = import_module("ngen.migrations.0044_redact_audit_secrets")
-        migration.redact_logged_secrets(apps, None)
-        entry.refresh_from_db()
-        self.assertEqual(
-            json.loads(entry.changes),
-            {
-                "password": ["********", "********"],
-                "api_key": ["********", "********"],
-                "first_name": ["", "Logged"],
-            },
-        )
-        untouched.refresh_from_db()
-        self.assertEqual(json.loads(untouched.changes), {"password": ["not", "ours"]})
+        response = client_for(reader).get(f"/api/audit/{entry.pk}/")
+        self.assertEqual(response.status_code, 200, response.data)
+        body = json.dumps(response.data)
+        self.assertNotIn("s3cret", body)
+        self.assertIn("config", body)
+        self.assertIn("logged", body)
 
     def test_a_dict_of_changes_is_redacted_as_well(self):
         # auditlog 3 keeps the changes in a JSONField and hands a dict over
@@ -1919,6 +1918,287 @@ class TestAnalyzerSecrets(APITestCase):
         changes = " ".join(str(e.changes) for e in entries)
         self.assertIn("kintun", changes)
         self.assertNotIn("s3cret", changes)
+
+
+class TestAnalyzerManagementIsForAdministrators(APITestCase):
+    """
+    An analyzer holds the credentials it runs with and says where they are
+    sent: of the groups ngen ships with only the administrators make, edit
+    and delete analyzers. The others keep what using them takes: reading
+    them, launching a retest and reading its results.
+    """
+
+    fixtures = [
+        "tests/priority.json",
+        "tests/feed.json",
+        "tests/tlp.json",
+        "tests/user.json",
+        "tests/taxonomy.json",
+        "tests/state.json",
+        "tests/edge.json",
+        "tests/report.json",
+        "tests/network_entity.json",
+        "tests/network.json",
+        "tests/contact.json",
+        "group.json",
+    ]
+    OTHERS = ("Analist", "Incident Responder", "Network Admin")
+    MANAGEMENT = {f"{action}_analyzer" for action in ACTIONS}
+
+    def setUp(self):
+        self.users = {}
+        for name in ("Administrator", *self.OTHERS):
+            user = user_with(name.lower().replace(" ", ""))
+            user.groups.add(Group.objects.get(name=name))
+            self.users[name] = user
+        self.analyzer = Analyzer.objects.create(
+            name="kintun",
+            type="kintun",
+            config={"host": "kintun.test", "api_key": "s3cret"},
+        )
+        self.page = f"/api/analyzer/{self.analyzer.pk}/"
+        self.taxonomy = Taxonomy.objects.get(slug="copyright")
+        self.mapping = AnalyzerMapping.objects.create(
+            mapping_from=self.taxonomy, mapping_to="web", analyzer=self.analyzer
+        )
+        self.event = Event.objects.create(
+            address_value="retested.test.com",
+            taxonomy=self.taxonomy,
+            feed=Feed.objects.get(slug="csirtamericas"),
+            tlp=Tlp.objects.get(slug="green"),
+            reporter=User.objects.get(username="ngen"),
+            priority=Priority.objects.get(slug="high"),
+        )
+
+    def new_analyzer(self, name):
+        return {
+            "name": name,
+            "type": "kintun",
+            "enabled": True,
+            "config": {"host": "mine.test", "api_key": "k"},
+        }
+
+    def test_only_the_administrators_hold_the_management_of_analyzers(self):
+        for group in Group.objects.all():
+            with self.subTest(group=group.name):
+                held = self.MANAGEMENT & set(
+                    group.permissions.values_list("codename", flat=True)
+                )
+                expected = self.MANAGEMENT if group.name == "Administrator" else set()
+                self.assertEqual(held, expected)
+
+    def test_the_other_groups_do_not_make_edit_or_delete_analyzers(self):
+        for name in self.OTHERS:
+            client = client_for(self.users[name])
+            with self.subTest(group=name):
+                response = client.post(
+                    "/api/analyzer/", self.new_analyzer(f"by {name}"), format="json"
+                )
+                self.assertEqual(response.status_code, 403, response.data)
+                for data in (
+                    # where the stored credential would be sent
+                    {"config": {"host": "mine.test", "api_key": "******"}},
+                    {"enabled": False},
+                    {"name": "renamed"},
+                ):
+                    response = client.patch(self.page, data, format="json")
+                    self.assertEqual(response.status_code, 403, response.data)
+                response = client.put(
+                    self.page, self.new_analyzer("kintun"), format="json"
+                )
+                self.assertEqual(response.status_code, 403, response.data)
+                self.assertEqual(client.delete(self.page).status_code, 403)
+                response = client.post(f"{self.page}test/")
+                self.assertEqual(response.status_code, 403, response.data)
+        self.assertEqual(Analyzer.objects.count(), 1)
+        self.analyzer.refresh_from_db()
+        self.assertEqual(
+            self.analyzer.config, {"host": "kintun.test", "api_key": "s3cret"}
+        )
+        self.assertTrue(self.analyzer.enabled)
+        self.assertEqual(self.analyzer.name, "kintun")
+
+    def test_an_analist_reads_the_analyzers_without_their_credentials(self):
+        client = client_for(self.users["Analist"])
+        self.assertEqual(client.get("/api/analyzer/vuln-choices/").status_code, 200)
+        # a mapping of a taxonomy to an analyzer is theirs to make, as before
+        response = client.post(
+            "/api/analyzermapping/",
+            {
+                "mapping_from": f"http://testserver/api/taxonomy/{self.taxonomy.pk}/",
+                "mapping_to": "ssl",
+                "analyzer": f"http://testserver{self.page}",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        # the other two never read them
+        for name in ("Incident Responder", "Network Admin"):
+            with self.subTest(group=name):
+                response = client_for(self.users[name]).get("/api/analyzer/")
+                self.assertEqual(response.status_code, 403, response.data)
+        listed = client.get("/api/analyzer/")
+        self.assertEqual(listed.status_code, 200, listed.data)
+        self.assertEqual(listed.data["results"][0]["config"]["api_key"], "******")
+        response = client.get(self.page)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertNotIn("s3cret", str(response.data))
+
+    def test_an_administrator_manages_the_analyzers(self):
+        client = client_for(self.users["Administrator"])
+        response = client.post(
+            "/api/analyzer/", self.new_analyzer("another"), format="json"
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        # the host is theirs to change, and the mask keeps the credential
+        response = client.patch(
+            self.page,
+            {"config": {"host": "moved.test", "api_key": "******"}},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.analyzer.refresh_from_db()
+        self.assertEqual(
+            self.analyzer.config, {"host": "moved.test", "api_key": "s3cret"}
+        )
+        created = Analyzer.objects.get(name="another")
+        response = client.delete(f"/api/analyzer/{created.pk}/")
+        self.assertEqual(response.status_code, 204)
+
+    def test_a_retest_asks_for_its_own_permission_and_none_of_the_analyzers(self):
+        page = f"/api/event/{self.event.pk}/retest/"
+        launched = {"Administrator": 200, "Analist": 200}
+        with patch("ngen.views.case.retest_event_kintun.delay") as delay:
+            for name, user in self.users.items():
+                with self.subTest(group=name):
+                    delay.reset_mock()
+                    response = client_for(user).post(
+                        page, {"analyzer_mapping": self.mapping.pk}, format="json"
+                    )
+                    # the shipped incident responders and network admins do
+                    # not carry can_retest_event, before this change or after
+                    expected = launched.get(name, 403)
+                    self.assertEqual(response.status_code, expected, response.data)
+                    if expected == 200:
+                        delay.assert_called_once_with(
+                            event_id=self.event.pk,
+                            analyzer_mapping_id=self.mapping.pk,
+                        )
+                    else:
+                        delay.assert_not_called()
+            # given that permission, an incident responder launches it: the
+            # analyzers are not theirs to edit and need not be
+            responder = self.users["Incident Responder"]
+            responder.user_permissions.add(
+                Permission.objects.get(codename="can_retest_event")
+            )
+            delay.reset_mock()
+            response = client_for(User.objects.get(pk=responder.pk)).post(
+                page, {"analyzer_mapping": self.mapping.pk}, format="json"
+            )
+            self.assertEqual(response.status_code, 200, response.data)
+            delay.assert_called_once()
+            self.assertFalse(
+                User.objects.get(pk=responder.pk).has_perm("ngen.change_analyzer")
+            )
+
+    def test_the_retest_runs_with_the_stored_analyzer(self):
+        # The task reads the analyzer and its credentials by itself, without
+        # the user who launched it: no permission on the analyzers is asked
+        adapter = self.analyzer.get_adapter().__class__
+        found = {
+            "vulnerable": True,
+            "evidence": "found",
+            "vuln_type": "web",
+            "url": "https://kintun.test/scan/1",
+        }
+        with patch.object(adapter, "run_on_event", return_value=found) as run:
+            tasks.retest_event_kintun(self.event.pk, self.mapping.pk)
+        run.assert_called_once()
+        analysis = EventAnalysis.objects.get(event=self.event)
+        self.assertEqual(analysis.analyzer_type, "kintun")
+        self.assertEqual(analysis.result, "found")
+        # its results are read as before: that endpoint asks for no permission
+        # of the analyzers (nor, to read, for one of its own)
+        for name in ("Analist", "Incident Responder"):
+            with self.subTest(group=name):
+                listed = client_for(self.users[name]).get("/api/eventanalysis/")
+                self.assertEqual(listed.status_code, 200, listed.data)
+                self.assertEqual(listed.data["count"], 1)
+
+    def test_the_migration_takes_the_management_from_the_other_shipped_groups(self):
+        management = Permission.objects.filter(
+            content_type__app_label="ngen",
+            content_type__model="analyzer",
+            codename__in=self.MANAGEMENT,
+        )
+        self.assertEqual(management.count(), 3)
+        # an installation of before
+        Group.objects.get(name="Analist").permissions.add(*management)
+        Group.objects.get(name="Incident Responder").permissions.add(
+            management.get(codename="add_analyzer")
+        )
+        handmade = Group.objects.create(name="Scanners")
+        handmade.permissions.add(*management)
+        delegate = user_with("delegate", "change_analyzer")
+        counts = {
+            group.name: group.permissions.count() for group in Group.objects.all()
+        }
+        migration = import_module(
+            "ngen.migrations.0046_analyzer_management_for_administrators"
+        )
+        for _ in range(2):  # running it again changes nothing
+            migration.leave_analyzer_management_to_administrators(
+                apps, SimpleNamespace(connection=connection)
+            )
+            after = {
+                group.name: group.permissions.count() for group in Group.objects.all()
+            }
+            self.assertEqual(
+                after,
+                {
+                    **counts,
+                    "Analist": counts["Analist"] - 3,
+                    "Incident Responder": counts["Incident Responder"] - 1,
+                },
+            )
+            for name in self.OTHERS:
+                held = set(
+                    Group.objects.get(name=name).permissions.values_list(
+                        "codename", flat=True
+                    )
+                )
+                self.assertFalse(held & self.MANAGEMENT, name)
+            analists = Group.objects.get(name="Analist").permissions
+            self.assertTrue(analists.filter(codename="view_analyzer").exists())
+            self.assertTrue(analists.filter(codename="can_retest_event").exists())
+            self.assertEqual(handmade.permissions.count(), 3)
+            self.assertTrue(
+                User.objects.get(pk=delegate.pk).has_perm("ngen.change_analyzer")
+            )
+
+    def test_the_migrations_of_the_branch_are_one_chain(self):
+        # 0044, which rewrote the audit entries of before, is gone, and the
+        # two that stay follow the last of develop one after the other
+        graph = MigrationLoader(connection).graph
+        self.assertEqual(
+            graph.leaf_nodes("ngen"),
+            [("ngen", "0046_analyzer_management_for_administrators")],
+        )
+        names = [name for app, name in graph.nodes if app == "ngen"]
+        self.assertFalse([name for name in names if "redact_audit" in name])
+        parents = {
+            name: [parent[1] for parent in graph.node_map[("ngen", name)].parents]
+            for name in names
+        }
+        self.assertIn(
+            "0039_widen_email_message_ids",
+            parents["0045_user_management_for_administrators"],
+        )
+        self.assertIn(
+            "0045_user_management_for_administrators",
+            parents["0046_analyzer_management_for_administrators"],
+        )
 
 
 class TestEnvironmentSecrets(SimpleTestCase):
