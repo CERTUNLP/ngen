@@ -1315,21 +1315,6 @@
         "logentry"
       ],
       [
-        "add_group",
-        "auth",
-        "group"
-      ],
-      [
-        "change_group",
-        "auth",
-        "group"
-      ],
-      [
-        "delete_group",
-        "auth",
-        "group"
-      ],
-      [
         "view_group",
         "auth",
         "group"
@@ -1453,21 +1438,6 @@
         "add_solarschedule",
         "django_celery_beat",
         "solarschedule"
-      ],
-      [
-        "add_analyzer",
-        "ngen",
-        "analyzer"
-      ],
-      [
-        "change_analyzer",
-        "ngen",
-        "analyzer"
-      ],
-      [
-        "delete_analyzer",
-        "ngen",
-        "analyzer"
       ],
       [
         "view_analyzer",
@@ -2270,21 +2240,6 @@
         "todotask"
       ],
       [
-        "add_user",
-        "ngen",
-        "user"
-      ],
-      [
-        "change_user",
-        "ngen",
-        "user"
-      ],
-      [
-        "delete_user",
-        "ngen",
-        "user"
-      ],
-      [
         "view_user",
         "ngen",
         "user"
@@ -2328,6 +2283,16 @@
         "view_outstandingtoken",
         "token_blacklist",
         "outstandingtoken"
+      ],
+      [
+        "view_userprofile",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "change_userprofile",
+        "ngen",
+        "custompermissionsupport"
       ]
     ]
   }
@@ -2382,11 +2347,6 @@
         "add_solarschedule",
         "django_celery_beat",
         "solarschedule"
-      ],
-      [
-        "add_analyzer",
-        "ngen",
-        "analyzer"
       ],
       [
         "change_announcement",
@@ -2622,6 +2582,16 @@
         "view_taggeditem",
         "taggit",
         "taggeditem"
+      ],
+      [
+        "view_userprofile",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "change_userprofile",
+        "ngen",
+        "custompermissionsupport"
       ]
     ]
   }
@@ -2751,6 +2721,16 @@
         "delete_taxonomy",
         "ngen",
         "taxonomy"
+      ],
+      [
+        "view_userprofile",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "change_userprofile",
+        "ngen",
+        "custompermissionsupport"
       ]
     ]
   }

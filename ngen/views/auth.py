@@ -3,7 +3,9 @@ from django.conf import settings
 from django.contrib.auth.models import Group, Permission
 from django.urls import reverse
 from rest_framework import permissions, filters, status, viewsets, mixins
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -16,6 +18,7 @@ from ngen.serializers import (
     RegisterSerializer,
     CustomTokenObtainPairSerializer,
     CookieTokenRefreshSerializer,
+    SessionTokenRefreshSerializer,
 )
 from ngen.permissions import (
     CustomApiViewPermission,
@@ -83,6 +86,19 @@ class UserViewSet(viewsets.ModelViewSet):
     serializer_class = serializers.UserSerializer
     permission_classes = [CustomModelPermissions]
 
+    def perform_destroy(self, instance):
+        # The same rule the serializer applies to edits: nobody deletes a user
+        # who holds something they do not
+        actor = self.request.user
+        if not actor.is_superuser:
+            if instance.is_superuser:
+                raise PermissionDenied("Only a superuser can delete a superuser.")
+            if not serializers.UserSerializer.within_reach(instance, actor):
+                raise PermissionDenied(
+                    "You cannot delete a user with privileges you do not hold."
+                )
+        super().perform_destroy(instance)
+
 
 class UserProfileViewSet(
     mixins.RetrieveModelMixin,
@@ -116,11 +132,36 @@ class GroupViewSet(viewsets.ModelViewSet):
     serializer_class = serializers.GroupSerializer
     permission_classes = [CustomModelPermissions]
 
+    def perform_destroy(self, instance):
+        # The rule the serializer applies to edits: a group with a permission
+        # the actor lacks is not theirs to delete, which would leave its
+        # members within their reach
+        actor = self.request.user
+        if not actor.is_superuser and not serializers.holds_all(
+            actor, instance.permissions.all()
+        ):
+            raise PermissionDenied(
+                "You cannot delete a group with permissions you do not hold."
+            )
+        super().perform_destroy(instance)
+
 
 class PermissionViewSet(viewsets.ModelViewSet):
     queryset = Permission.objects.all()
     serializer_class = serializers.PermissionSerializer
     permission_classes = [CustomModelPermissions]
+
+    def initial(self, request, *args, **kwargs):
+        # A permission is what the groups and the users are compared by:
+        # renaming one a group already has into one the actor lacks would
+        # grant it without going through the group. Reading them is for
+        # whoever holds view_permission; writing them, for a superuser
+        super().initial(request, *args, **kwargs)
+        if (
+            request.method not in permissions.SAFE_METHODS
+            and not request.user.is_superuser
+        ):
+            raise PermissionDenied("Only a superuser can edit permissions.")
 
 
 class RegisterViewSet(viewsets.ModelViewSet):
@@ -154,9 +195,11 @@ class RegisterViewSet(viewsets.ModelViewSet):
 class ObtainApiKeyView(ObtainAuthToken):
     """
     The api token is handed over for the same credentials as the login, so it is
-    worth the same and is limited the same
+    worth the same and is limited the same. The view of the framework this one
+    extends declares no throttle at all, which left the scope below unused
     """
 
+    throttle_classes = [ScopedRateThrottle]
     throttle_scope = "login"
 
 
@@ -185,6 +228,7 @@ class CustomTokenRefreshView(TokenRefreshView):
     the same as the one the frontend uses
     """
 
+    serializer_class = SessionTokenRefreshSerializer
     throttle_scope = "token_refresh"
 
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Button, Col, Form, InputGroup, Row } from "react-bootstrap";
 import { FiEye, FiEyeOff } from "react-icons/fi";
 import CrudButton from "../../../components/Button/CrudButton";
@@ -50,10 +50,20 @@ const FormAnalyzer = ({
   const toggleReveal = (field) =>
     setRevealedFields((prev) => ({ ...prev, [field]: !prev[field] }));
 
+  // On edit the type arrives with the analyzer: only a change made here
+  // drops the credentials, which the api refuses as the credentials of
+  // another type (the mask it sent back is not a value)
+  const previousType = useRef(analyzerType);
   useEffect(() => {
     if (!isEdit) {
       setConfig({});
+    } else if (previousType.current && previousType.current !== analyzerType) {
+      const sensitive = Object.entries(CONFIG_SCHEMAS[analyzerType] || {})
+        .filter(([, meta]) => meta.sensitive)
+        .map(([field]) => field);
+      setConfig((prev) => Object.fromEntries(Object.entries(prev).filter(([field]) => !sensitive.includes(field))));
     }
+    previousType.current = analyzerType;
   }, [analyzerType, isEdit, setConfig]);
 
   const schema = CONFIG_SCHEMAS[analyzerType] || {};

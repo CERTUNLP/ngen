@@ -98,9 +98,17 @@ const TableAudit = ({ audits, loading, order, setOrder, setLoading }) => {
                             return Object.entries(parsed).map(([k, v]) => (
                               <div key={k}>
                                 <strong>{k}:</strong>{" "}
-                                <span className="text-muted">{renderValue(v[0])}</span>
-                                {" → "}
-                                <span>{renderValue(v[1])}</span>
+                                {v?.type === "m2m" ? (
+                                  <span>
+                                    {v.operation}: {(v.objects || []).join(", ")}
+                                  </span>
+                                ) : (
+                                  <>
+                                    <span className="text-muted">{renderValue(v[0])}</span>
+                                    {" → "}
+                                    <span>{renderValue(v[1])}</span>
+                                  </>
+                                )}
                               </div>
                             ));
                           }

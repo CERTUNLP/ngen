@@ -352,6 +352,10 @@ Asimismo, se pueden definir roles dentro del sistema, NGEN incluye por defecto l
 - Administrador de red (Network Admin), al ingresar al sistema un usuario con este rol tiene otras vistas: evento, caso, entidades, redes y contactos. Estas vistas solo mostrarán su información propia, es decir, aquella que esté relacionada con los contactos que estén vinculados con su usuario.  
 - Generador de eventos (Event Publisher), un usuario con este rol es aquel que puede publicar eventos, es el único permiso que posee. Su uso es adecuado para los bots.
 
+De los roles incluidos, solo el Administrador gestiona usuarios y grupos (crearlos, editarlos, borrarlos y cambiarle la contraseña a otro usuario). También es el único que crea, edita, borra y prueba la conexión de los analizadores, que guardan las credenciales con las que se conectan y el destino al que se envían: cambiar el host, el puerto o el uso de ssl de un analizador no pide reingresar la credencial, y queda bajo la responsabilidad de quien lo administra. Los demás roles conservan lo necesario para usarlos: el Analista los consulta sin ver sus credenciales y tiene el permiso de lanzar retests (`can_retest_event`); el Gestor de incidentes no tiene ese permiso en los roles incluidos. El Analista y el Gestor de incidentes pueden consultar los usuarios, todos los roles pueden consultar los grupos, y cada usuario edita su propio perfil y cambia su propia contraseña.
+
+
+El registro de auditoría no guarda contraseñas, API keys ni la configuración de los analizadores: de un cambio de contraseña queda que cambió, no su valor, y la API oculta esos campos también en las entradas anteriores. Las entradas escritas antes de esta versión pueden conservar esos datos en la base de datos, donde también los muestra el sitio de administración a quien tenga permiso sobre el registro de auditoría; revisarlas y limpiarlas, si corresponde, queda a cargo de quien administra cada instalación.
 
 #### 3.1.11. Configuración  
 
@@ -360,6 +364,8 @@ Permite definir parámetros globales del sistema, por ejemplo el idioma, la dire
 ## 4. Perfil 
 
 Permite visualizar la información del usuario logueado, así como cambiar su contraseña  y acceder a la API key. Se debe tener en cuenta que quien posea la API key de un usuario tendrá acceso a los mismos permisos que él.  
+
+Al cambiar la contraseña de una cuenta, o al desactivarla, se cierran sus sesiones abiertas: sus tokens de renovación (refresh tokens) quedan revocados y esas sesiones deben volver a iniciar. Solo se conserva la sesión desde la que se hizo el cambio, cuando es el propio usuario quien cambia su contraseña. Un token de acceso (access token) ya emitido sigue sirviendo hasta que vence, 5 minutos por defecto (variable `JWT_ACCESS_TOKEN_LIFETIME`). La API key no cambia con la contraseña.
 
 
 [^1]:  Artefactos: son todos los observables asociados a un potencial incidente de ciberseguridad como por ejemplo hashes, IPs, dominios, etc.

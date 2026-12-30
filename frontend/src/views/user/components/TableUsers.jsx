@@ -191,6 +191,7 @@ function TableUsers({ users, loading, order, setOrder, setLoading, currentPage, 
                       active={user.is_superuser}
                       onClick={() => showModalChangeIsSuperuser(user.url, user.username, user.is_superuser)}
                       disabled={!userIsSuperuser()}
+                      permissions="change_user"
                     />
                   </td>
                   <td>
@@ -198,6 +199,7 @@ function TableUsers({ users, loading, order, setOrder, setLoading, currentPage, 
                       active={user.is_staff}
                       onClick={() => showModalChangeIsStaff(user.url, user.username, user.is_staff)}
                       disabled={!userIsStaff() && !userIsSuperuser()}
+                      permissions="change_user"
                     />
                   </td>
                   <td>

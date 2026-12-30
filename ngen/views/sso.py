@@ -16,7 +16,7 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from rest_framework_simplejwt.tokens import RefreshToken
+from ngen.tokens import SessionRefreshToken
 
 from ngen.views.auth import set_refresh_cookie
 
@@ -282,7 +282,7 @@ class SsoCallbackView(APIView):
 
             auth_login(request, user, backend="ngen.backends.NgenOidcBackend")
 
-            refresh = RefreshToken.for_user(user)
+            refresh = SessionRefreshToken.for_user(user)
             access_jwt = str(refresh.access_token)
 
             from django.contrib.auth.models import Permission

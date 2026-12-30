@@ -8,6 +8,7 @@ from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
 
 import ngen.models.common.parsing
+from ngen.models import redact_audit_changes
 from ngen.serializers.common.fields import GenericRelationField, ConstanceValueField
 from ngen.serializers.common.mixins import AuditSerializerMixin
 from ngen.utils import get_settings
@@ -27,6 +28,17 @@ class AuditSerializer(AuditSerializerMixin):
     class Meta:
         model = LogEntry
         fields = "__all__"
+
+    def to_representation(self, obj):
+        # A credential logged before it was left out of the log stays in the
+        # entry; what leaves through the api says the field changed, not to
+        # what
+        data = super().to_representation(obj)
+        if data.get("changes"):
+            data["changes"] = redact_audit_changes(
+                self.get_content_type_model(obj), data["changes"]
+            )
+        return data
 
     def get_related(self, obj):
         try:
