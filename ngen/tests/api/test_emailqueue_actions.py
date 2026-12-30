@@ -130,6 +130,23 @@ class TestResendEndpoint(APITestCaseWithLogin):
     @use_test_email_env()
     @CELERY_EAGER
     @patch("ngen.views.email_message.async_send_email.delay")
+    def test_resend_rejects_a_bounce(self, mock_delay):
+        """A bounce is a message ngen received: it cannot be sent again."""
+        bounce = _make_email(
+            status="sent",
+            root_message_id="<bounce@mta>",
+            subject="Undelivered Mail Returned to Sender",
+            senders=[{"name": "", "email": "MAILER-DAEMON@mta"}],
+            is_bounce=True,
+        )
+        response = self.client.post(f"{self.url_list}{bounce.id}/resend/")
+        self.assertEqual(response.status_code, 400)
+        mock_delay.assert_not_called()
+        self.assertEqual(EmailMessage.objects.count(), 1)
+
+    @use_test_email_env()
+    @CELERY_EAGER
+    @patch("ngen.views.email_message.async_send_email.delay")
     def test_resend_clones_and_dispatches_regardless_of_auto_send(self, mock_delay):
         original = _make_email(
             status="sent",
