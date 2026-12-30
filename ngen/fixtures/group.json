@@ -2338,6 +2338,16 @@
         "change_userprofile",
         "ngen",
         "custompermissionsupport"
+      ],
+      [
+        "view_minified_group",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "view_minified_permission",
+        "ngen",
+        "custompermissionsupport"
       ]
     ]
   }
@@ -2642,6 +2652,16 @@
         "change_userprofile",
         "ngen",
         "custompermissionsupport"
+      ],
+      [
+        "view_minified_group",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "view_minified_permission",
+        "ngen",
+        "custompermissionsupport"
       ]
     ]
   }
@@ -2779,6 +2799,16 @@
       ],
       [
         "change_userprofile",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "view_minified_group",
+        "ngen",
+        "custompermissionsupport"
+      ],
+      [
+        "view_minified_permission",
         "ngen",
         "custompermissionsupport"
       ]
