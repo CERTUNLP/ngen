@@ -33,7 +33,10 @@ class EmailMessageListSerializer(serializers.ModelSerializer):
             "attachment_count",
             "recipient_count",
             "has_error",
+            "is_bounce",
         ]
+        # Set by ngen when the message is ingested, never by an api client.
+        read_only_fields = ["is_bounce"]
 
     def get_has_error(self, obj):
         return bool(obj.last_error)

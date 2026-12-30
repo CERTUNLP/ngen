@@ -92,6 +92,16 @@ class EmailMessageViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="resend")
     def resend(self, request, pk=None):
         original = self.get_object()
+        if original.is_bounce:
+            # A bounce is a message ngen received (stored as sent): it is only
+            # there to be read, never sent again.
+            logger.warning(
+                "EmailQueue.resend: id=%s is a bounce ngen received, skipping", original.id
+            )
+            return Response(
+                {"error": "A received email cannot be sent"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if original.status not in (
             models.EmailMessage.Status.SENT,
             models.EmailMessage.Status.CANCELLED,
