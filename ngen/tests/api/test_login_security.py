@@ -1,10 +1,14 @@
+import os
+import warnings
 from unittest.mock import patch
 
+from django.conf import settings
 from django.core.cache import cache
 from django.test import override_settings
 from django.urls import reverse
 from rest_framework import status
-from rest_framework.test import APITestCase
+from rest_framework.test import APIRequestFactory, APITestCase
+from rest_framework.throttling import ScopedRateThrottle
 
 from rest_framework_simplejwt.token_blacklist.models import (
     BlacklistedToken,
@@ -13,6 +17,9 @@ from rest_framework_simplejwt.token_blacklist.models import (
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from ngen.models import User
+from ngen.services.client_address import client_address
+from ngen.services.login_attempts import LoginAttemptLimiter
+from project.settings import _login_num_proxies, _num_proxies
 
 
 class TestLoginAttempts(APITestCase):
@@ -99,6 +106,155 @@ class TestLoginAttempts(APITestCase):
         self.fail_until_locked()
 
         self.assertEqual(self.login(self.password).status_code, status.HTTP_200_OK)
+
+    # One setting says where the client address is: the request limits and
+    # the count of failed logins read it the same way
+
+    def proxies(self, num_proxies):
+        rest_framework = {**settings.REST_FRAMEWORK, "NUM_PROXIES": num_proxies}
+        return override_settings(
+            NUM_PROXIES=num_proxies,
+            LOGIN_NUM_PROXIES=num_proxies,
+            REST_FRAMEWORK=rest_framework,
+        )
+
+    def test_the_limits_and_the_login_attempts_see_the_same_client(self):
+        connection = "172.18.0.2"
+        cases = [
+            # (proxies, X-Forwarded-For, the client)
+            (0, None, connection),
+            (0, "6.6.6.6", connection),
+            (0, "6.6.6.6, 1.2.3.4", connection),
+            (1, None, connection),
+            (1, "1.2.3.4", "1.2.3.4"),
+            (1, "6.6.6.6, 1.2.3.4", "1.2.3.4"),
+            (1, "6.6.6.6,1.2.3.4 ", "1.2.3.4"),
+            (2, None, connection),
+            (2, "1.2.3.4, 10.0.0.9", "1.2.3.4"),
+            (2, "6.6.6.6, 1.2.3.4, 10.0.0.9", "1.2.3.4"),
+            # fewer entries than proxies: the first one there is
+            (2, "1.2.3.4", "1.2.3.4"),
+        ]
+        for num_proxies, forwarded, expected in cases:
+            with self.subTest(num_proxies=num_proxies, forwarded=forwarded):
+                extra = {"REMOTE_ADDR": connection}
+                if forwarded is not None:
+                    extra["HTTP_X_FORWARDED_FOR"] = forwarded
+                request = APIRequestFactory().post("/api/token/", **extra)
+                with self.proxies(num_proxies):
+                    throttled = ScopedRateThrottle().get_ident(request)
+                    counted = LoginAttemptLimiter("someone", request).ip
+                self.assertEqual(throttled, expected)
+                self.assertEqual(counted, expected)
+                self.assertEqual(client_address(request, num_proxies), expected)
+
+    def test_a_client_cannot_choose_its_address_with_the_header(self):
+        # behind the nginx of the stack: whatever the client writes in the
+        # header, nginx appends the address it really came from
+        real = "1.2.3.4"
+        with self.proxies(1):
+            for attempt in range(10):
+                self.login(
+                    f"wrong{attempt}",
+                    REMOTE_ADDR="172.18.0.2",
+                    HTTP_X_FORWARDED_FOR=f"10.{attempt}.0.1, {real}",
+                )
+            # locked, and a new forged address does not get a count of its own
+            response = self.login(
+                self.password,
+                REMOTE_ADDR="172.18.0.2",
+                HTTP_X_FORWARDED_FOR=f"9.9.9.9, {real}",
+            )
+            self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+            # the owner, from another address, is not locked out by it
+            response = self.login(
+                self.password,
+                REMOTE_ADDR="172.18.0.2",
+                HTTP_X_FORWARDED_FOR=f"{real}, 5.6.7.8",
+            )
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_without_a_proxy_the_header_is_not_looked_at(self):
+        with self.proxies(0):
+            for attempt in range(10):
+                self.login(
+                    f"wrong{attempt}",
+                    REMOTE_ADDR="1.2.3.4",
+                    HTTP_X_FORWARDED_FOR=f"10.{attempt}.0.1",
+                )
+            response = self.login(
+                self.password, REMOTE_ADDR="1.2.3.4", HTTP_X_FORWARDED_FOR="9.9.9.9"
+            )
+            self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    @patch.dict(
+        "rest_framework.throttling.SimpleRateThrottle.THROTTLE_RATES",
+        {"login": "3/min"},
+    )
+    def test_the_request_limit_is_not_reset_with_the_header_either(self):
+        with self.proxies(1):
+            for attempt in range(3):
+                self.login(
+                    "wrong",
+                    identifier=f"someone{attempt}@ngen.test",
+                    REMOTE_ADDR="172.18.0.2",
+                    HTTP_X_FORWARDED_FOR=f"10.{attempt}.0.1, 1.2.3.4",
+                )
+            response = self.login(
+                "wrong",
+                identifier="another@ngen.test",
+                REMOTE_ADDR="172.18.0.2",
+                HTTP_X_FORWARDED_FOR="9.9.9.9, 1.2.3.4",
+            )
+            self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
+    def test_the_old_variable_still_works_and_says_it_is_deprecated(self):
+        # (NGEN_LOGIN_TRUST_FORWARDED_FOR, NGEN_NUM_PROXIES) -> proxies the
+        # login attempts go by, the limits going by 1 unless told otherwise
+        cases = [
+            ((None, None), 1, False),
+            (("", None), 1, False),
+            ((None, "2"), 2, False),
+            # asked to read the header: read where the proxy wrote
+            (("true", None), 1, True),
+            (("True", "2"), 2, True),
+            # asked to ignore the header: ignored, until the new one is set
+            (("false", None), 0, True),
+            (("false", "1"), 1, True),
+            (("false", "0"), 0, True),
+        ]
+        for (legacy, num_proxies), expected, warns in cases:
+            with self.subTest(legacy=legacy, num_proxies=num_proxies):
+                env = {
+                    name: value
+                    for name, value in [
+                        ("NGEN_LOGIN_TRUST_FORWARDED_FOR", legacy),
+                        ("NGEN_NUM_PROXIES", num_proxies),
+                    ]
+                    if value is not None
+                }
+                with patch.dict(os.environ, env):
+                    for name in ["NGEN_LOGIN_TRUST_FORWARDED_FOR", "NGEN_NUM_PROXIES"]:
+                        if name not in env:
+                            os.environ.pop(name, None)
+                    with warnings.catch_warnings(record=True) as caught:
+                        warnings.simplefilter("always")
+                        result = _login_num_proxies(_num_proxies())
+                self.assertEqual(result, expected)
+                messages = [str(w.message) for w in caught]
+                self.assertEqual(
+                    any("NGEN_LOGIN_TRUST_FORWARDED_FOR" in m for m in messages), warns
+                )
+                if warns:
+                    self.assertTrue(
+                        all(issubclass(w.category, FutureWarning) for w in caught)
+                    )
+                    self.assertIn("NGEN_NUM_PROXIES", messages[0])
+
+    def test_the_stack_reads_both_from_the_same_setting(self):
+        self.assertEqual(settings.REST_FRAMEWORK["NUM_PROXIES"], settings.NUM_PROXIES)
+        if not os.environ.get("NGEN_LOGIN_TRUST_FORWARDED_FOR", "").strip():
+            self.assertEqual(settings.LOGIN_NUM_PROXIES, settings.NUM_PROXIES)
 
     # DRF reads the rates once, when it is imported, so overriding the setting
     # afterwards changes nothing: the table it kept is what has to be patched
@@ -383,9 +539,7 @@ class TestRefreshThrottle(APITestCase):
         for _ in range(3):
             self.assertEqual(self.refresh().status_code, status.HTTP_200_OK)
 
-        self.assertEqual(
-            self.refresh().status_code, status.HTTP_429_TOO_MANY_REQUESTS
-        )
+        self.assertEqual(self.refresh().status_code, status.HTTP_429_TOO_MANY_REQUESTS)
 
     @patch.dict(
         "rest_framework.throttling.SimpleRateThrottle.THROTTLE_RATES",
@@ -397,9 +551,7 @@ class TestRefreshThrottle(APITestCase):
         for _ in range(3):
             self.assertEqual(self.refresh().status_code, status.HTTP_200_OK)
 
-        response = self.client.post(
-            reverse("token-refresh"), data={"refresh": token}
-        )
+        response = self.client.post(reverse("token-refresh"), data={"refresh": token})
 
         self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
 
