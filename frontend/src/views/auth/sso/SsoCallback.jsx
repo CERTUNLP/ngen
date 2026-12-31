@@ -25,6 +25,9 @@ const SsoCallback = () => {
 
     fetch(apiServer + COMPONENT_URL.ssoExchange, {
       method: "POST",
+      // The code only works along with the cookie the callback gave this browser,
+      // and the api may be on another origin
+      credentials: "include",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ code: exchangeCode })
     })
