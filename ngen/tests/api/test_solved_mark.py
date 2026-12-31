@@ -500,6 +500,60 @@ class EventSolvedMarkTestCase(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assert_solved(self.other_event)
 
+    def test_superuser_and_administrator_reach_only_their_networks_as_network_admin(
+        self,
+    ):
+        """
+        Not even a superuser acts on the events of others through the
+        network admin API: a contact of no network finds nothing there, and
+        a contact of one reaches its events.
+        """
+        for user in (self.superuser, self.administrator):
+            client = self.client_for(user)
+            for action in ("mark", "unmark"):
+                response = client.post(self.event_url(self.own_event, action))
+                self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+                response = client.post(self.case_url(self.own_case, action))
+                self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+            self.assert_solved(self.own_event, False)
+
+            self.contact.users.add(user)
+            response = client.post(self.case_url(self.shared_case))
+            self.assertEqual(
+                response.data, {"marked": 1, "already_solved": 0, "skipped": 1}
+            )
+            self.assert_solved(self.own_event_3)
+            self.assert_solved(self.other_event, False)
+            self.assertEqual(
+                client.post(self.event_url(self.other_event)).status_code,
+                status.HTTP_403_FORBIDDEN,
+            )
+            response = client.post(self.case_url(self.shared_case, "unmark"))
+            self.assertEqual(
+                response.data, {"unmarked": 1, "not_solved": 0, "skipped": 1}
+            )
+
+    def test_case_listed_to_a_network_admin_with_nothing_to_mark_answers_zeros(self):
+        """
+        A case whose only event of theirs is a merged one is listed to the
+        network admin: the actions answer that there was nothing to mark,
+        not that the case does not exist.
+        """
+        child = self.create_event("10.10.1.1")
+        Event.objects.filter(pk=child.pk).update(case=self.other_case)
+        listed = self.client.get(reverse("networkadmincase-list")).data["results"]
+        self.assertIn(str(self.other_case.uuid), {c["uuid"] for c in listed})
+
+        response = self.client.post(self.case_url(self.other_case))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            response.data, {"marked": 0, "already_solved": 0, "skipped": 1}
+        )
+        response = self.client.post(self.case_url(self.other_case, "unmark"))
+        self.assertEqual(response.data, {"unmarked": 0, "not_solved": 0, "skipped": 1})
+        self.assert_solved(self.other_event_2, False)
+        self.assert_solved(child, False)
+
     def test_analyst_marks_only_their_events_of_a_case_as_network_admin(self):
         response = self.dual_client.post(self.case_url(self.shared_case))
 

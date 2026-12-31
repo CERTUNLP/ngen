@@ -312,21 +312,23 @@ class Case(
         """
         return self.events.filter(parent__isnull=True)
 
-    def solvable_events(self, user, as_network_admin=False):
+    def solvable_events(self, user, *, as_network_admin=False):
         """
         The events of the case the user may mark as solved: as a network
         admin, only the ones of their networks.
         """
-        return Event.solvable_by(user, self.markable_events(), as_network_admin)
+        return Event.solvable_by(
+            user, self.markable_events(), as_network_admin=as_network_admin
+        )
 
-    def mark_events_as_solved(self, user, as_network_admin=False):
+    def mark_events_as_solved(self, user, *, as_network_admin=False):
         """
         Marks as solved the events of the case the user may mark, and only
         those. The case itself is not touched: neither its state, nor its
         dates, nor a notification.
         """
         result = {"marked": 0, "already_solved": 0}
-        events = self.solvable_events(user, as_network_admin)
+        events = self.solvable_events(user, as_network_admin=as_network_admin)
         with transaction.atomic():
             for event in events.select_for_update(of=("self",)):
                 marked = event.mark_as_solved(
@@ -336,12 +338,12 @@ class Case(
         result["skipped"] = self.markable_events().count() - events.count()
         return result
 
-    def unmark_events_as_solved(self, user, as_network_admin=False):
+    def unmark_events_as_solved(self, user, *, as_network_admin=False):
         """
         Takes the solved mark from the events of the case the user may mark.
         """
         result = {"unmarked": 0, "not_solved": 0}
-        events = self.solvable_events(user, as_network_admin)
+        events = self.solvable_events(user, as_network_admin=as_network_admin)
         with transaction.atomic():
             for event in events.select_for_update(of=("self",)):
                 unmarked = event.unmark_as_solved()
@@ -1028,7 +1030,7 @@ class Event(
         return self.case.get_team_and_assigned_contacts() if self.case else []
 
     @classmethod
-    def solvable_by(cls, user, queryset=None, as_network_admin=False):
+    def solvable_by(cls, user, queryset=None, *, as_network_admin=False):
         """
         The events the user may mark as solved or take the mark from: every
         event for whoever may edit events (an analyst), and the events of the

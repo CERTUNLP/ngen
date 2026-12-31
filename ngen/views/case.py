@@ -105,8 +105,8 @@ class EventViewSet(BaseCommunicationChannelsViewSet):
         "simulate_event": "ngen.add_event",  # use create event permission for simulate action
         "import_playbook_tasks": "ngen.add_todotask",
     }
-    # Whose events the solved mark actions reach: the ones the user may mark
-    # here, or only the ones of their networks in the network admin API
+    # True in the network admin API: the solved mark actions reach only the
+    # events of the networks of the user, whatever their permissions
     solved_mark_as_network_admin = False
 
     @action(
@@ -137,9 +137,11 @@ class EventViewSet(BaseCommunicationChannelsViewSet):
         """
         The event of a solved mark action, locked, or the response that
         refuses it: only the events the user may mark (every event for whoever
-        may edit them, the ones of their networks for a network admin). A
-        merged event is not marked, the event it was merged into stands for
-        it, but the mark it still holds may be taken away.
+        may edit them, the ones of their networks for a network admin). In
+        the network admin API, the events of the networks of the user and no
+        other, also for whoever may edit events or is a superuser. A merged
+        event is not marked, the event it was merged into stands for it, but
+        the mark it still holds may be taken away.
         """
         event = get_object_or_404(models.Event.objects.select_for_update(), uuid=uuid)
         solvable = models.Event.solvable_by(
@@ -459,8 +461,8 @@ class CaseViewSet(BaseCommunicationChannelsViewSet):
         "mark_solved": "ngen.can_mark_event_as_solved",
         "unmark_solved": "ngen.can_mark_event_as_solved",
     }
-    # Whose events the solved mark actions reach: the ones the user may mark
-    # here, or only the ones of their networks in the network admin API
+    # True in the network admin API: the solved mark actions reach only the
+    # events of the networks of the user, whatever their permissions
     solved_mark_as_network_admin = False
 
     def get_queryset(self):
@@ -468,18 +470,23 @@ class CaseViewSet(BaseCommunicationChannelsViewSet):
 
     def solved_mark_case(self, pk):
         """
-        The case of a solved mark action, locked. A user who may not mark
-        any of its events gets the 404 of a case that does not exist: the
-        answer would otherwise tell how many events a case of others holds.
+        The case of a solved mark action, locked. The answer tells how many
+        events the case holds, so it is only for whoever may know that the
+        case exists: here, whoever lists every case or may mark one of its
+        events; in the network admin API, whoever holds an event of their
+        networks in it, which are the cases that API lists. Anyone else gets
+        the 404 of a case that does not exist.
         """
         case = get_object_or_404(models.Case.objects.select_for_update(), pk=pk)
-        as_network_admin = self.solved_mark_as_network_admin
-        if not case.solvable_events(self.request.user, as_network_admin).exists():
-            # Only whoever lists every case here is told that it has nothing
-            # to mark: the network admin API lists the cases with an event of
-            # the networks of the user and no other
-            if as_network_admin or not self.request.user.has_perm("ngen.view_case"):
-                raise Http404
+        user = self.request.user
+        if self.solved_mark_as_network_admin:
+            known = case.events.filter(network__contacts__users=user).exists()
+        else:
+            known = (
+                user.has_perm("ngen.view_case") or case.solvable_events(user).exists()
+            )
+        if not known:
+            raise Http404
         return case
 
     @action(
@@ -494,12 +501,15 @@ class CaseViewSet(BaseCommunicationChannelsViewSet):
         """
         Marks as solved the events of the case the user may mark
         `/case/<pk>/marksolved/`: all of them for whoever may edit events,
-        the ones of their networks for a network admin. The rest are left
-        alone and counted in `skipped`. The case itself is not modified.
+        the ones of their networks for a network admin and for anyone in the
+        network admin API. The rest are left alone and counted in `skipped`.
+        The case itself is not modified.
         """
         case = self.solved_mark_case(pk)
         return Response(
-            case.mark_events_as_solved(request.user, self.solved_mark_as_network_admin)
+            case.mark_events_as_solved(
+                request.user, as_network_admin=self.solved_mark_as_network_admin
+            )
         )
 
     @action(
@@ -518,7 +528,7 @@ class CaseViewSet(BaseCommunicationChannelsViewSet):
         case = self.solved_mark_case(pk)
         return Response(
             case.unmark_events_as_solved(
-                request.user, self.solved_mark_as_network_admin
+                request.user, as_network_admin=self.solved_mark_as_network_admin
             )
         )
 
