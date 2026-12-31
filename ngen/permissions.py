@@ -7,6 +7,9 @@ class CustomModelPermissions(DjangoModelPermissions):
     def __init__(self):
         self.perms_map = copy.deepcopy(self.perms_map)  # from EunChong's answer
         self.perms_map["GET"] = ["%(app_label)s.view_%(model_name)s"]
+        # HEAD runs the handler of GET: it asks for the same, or it would tell
+        # whoever may not read which objects exist and how big they are
+        self.perms_map["HEAD"] = self.perms_map["GET"]
 
 
 class CustomModelPermissionsOrMinified(DjangoModelPermissions):
@@ -17,6 +20,7 @@ class CustomModelPermissionsOrMinified(DjangoModelPermissions):
             "%(app_label)s.view_%(model_name)s",
             "%(app_label)s.view_minified_%(model_name)s",
         ]
+        self.perms_map["HEAD"] = self.perms_map["GET"]
 
     def has_permission(self, request, view):
         if not request.user or (
@@ -118,8 +122,9 @@ class CustomMethodApiViewPermission(BasePermission):
 
 class ActionPermission(BasePermission):
     """
-    Checks the permission that the view maps to the current action in its
-    action_permissions attribute (keyed by action name, not by http method).
+    Checks the permission, or every one of a list of them, that the view maps
+    to the current action in its action_permissions attribute (keyed by action
+    name, not by http method).
 
     Fails closed: an anonymous user is refused, and so is an action that has
     no entry, since the class usually replaces the model permissions of the
@@ -135,11 +140,13 @@ class ActionPermission(BasePermission):
         if request.method == "OPTIONS":
             return True
 
-        required_permission = getattr(view, "action_permissions", {}).get(
+        required = getattr(view, "action_permissions", {}).get(
             getattr(view, "action", None)
         )
+        if isinstance(required, str):
+            required = [required]
 
-        if not required_permission:
+        if not required:
             return False
 
-        return request.user.has_perm(required_permission)
+        return request.user.has_perms(required)

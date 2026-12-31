@@ -270,16 +270,6 @@ class TestPathCViewSetActions(EmailAutoSendBase):
         result = tasks.async_send_email(self.email_msg.id)
         self.assertEqual(result["status"], "skipped")
 
-    def test_discard_endpoint_marks_as_failed(self):
-        """discard sets status=failed and stores reason"""
-        self.email_msg.status = "failed"
-        self.email_msg.last_error = "cancelado por usuario"
-        self.email_msg.save(update_fields=["status", "last_error"])
-        self.email_msg.refresh_from_db()
-
-        self.assertEqual(self.email_msg.status, "failed")
-        self.assertEqual(self.email_msg.last_error, "cancelado por usuario")
-
     @patch("ngen.tasks.async_send_email.delay")
     @use_test_email_env()
     @CELERY_EAGER

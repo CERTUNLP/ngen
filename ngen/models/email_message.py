@@ -14,7 +14,8 @@ from django.conf import settings
 
 class EmailMessage(AuditModelMixin):
     """
-    EmailMessage model — persistence layer for all outgoing emails.
+    EmailMessage model — the record of every email ngen sends and of the
+    ones it receives (is_inbound).
     Celery is the actual queue; EmailMessage is the audit log.
     """
 
@@ -64,6 +65,14 @@ class EmailMessage(AuditModelMixin):
     retry_count = models.PositiveIntegerField(
         default=0,
         help_text="Number of Celery retry attempts for this email",
+    )
+    is_inbound = models.BooleanField(
+        default=False,
+        editable=False,
+        help_text=(
+            "True for a message ngen received (a reply, a bounce) instead of "
+            "writing it. Set when it is fetched; such a message is never sent."
+        ),
     )
 
     class Meta:

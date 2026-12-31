@@ -1,14 +1,15 @@
 import django_filters
 import logging
-from rest_framework import permissions, filters, viewsets, status
+from rest_framework import filters, viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from django.db import transaction
 from django.utils import timezone
 from constance import config
 from ngen import models, serializers
 from ngen.filters import NgenSearchFilter
 from ngen.mailer.email_handler import EmailHandler
-from ngen.permissions import CustomModelPermissions
+from ngen.permissions import ActionPermission, CustomModelPermissions
 from ngen.tasks import async_send_email
 
 logger = logging.getLogger(__name__)
@@ -24,7 +25,13 @@ class EmailMessageFilter(django_filters.FilterSet):
         fields = ["status"]
 
 
-class EmailMessageViewSet(viewsets.ModelViewSet):
+class EmailMessageViewSet(viewsets.ReadOnlyModelViewSet):
+    """
+    The messages are records of the mail system, so the resource is read
+    only: nothing creates, edits or deletes one through it. What can be done
+    to a message is one of the actions below, each with its own permission.
+    """
+
     queryset = models.EmailMessage.objects.all().order_by("-created")
     filter_backends = [
         NgenSearchFilter,
@@ -36,15 +43,49 @@ class EmailMessageViewSet(viewsets.ModelViewSet):
     ordering_fields = ["id", "created", "modified", "date", "subject"]
     serializer_class = serializers.EmailMessageListSerializer
     permission_classes = [CustomModelPermissions]
+    # Putting mail on the wire and taking it off the queue each ask for a
+    # permission of their own, none of them a permission of the model.
+    # Composing a new message queues it (add) and sends it, so it asks for both
+    action_permissions = {
+        "send_queued": "ngen.send_emailmessage",
+        "send_all_pending": "ngen.send_emailmessage",
+        "resend": "ngen.send_emailmessage",
+        "retry": "ngen.send_emailmessage",
+        "send_email": ["ngen.add_emailmessage", "ngen.send_emailmessage"],
+        "cancel": "ngen.cancel_emailmessage",
+    }
 
     def get_serializer_class(self):
         if self.action in ("list", "retrieve"):
             return serializers.EmailMessageListSerializer
         return serializers.EmailMessageSerializer
 
-    @action(detail=True, methods=["post"], url_path="send")
+    @staticmethod
+    def received_cannot_be_sent(email_message, action_name):
+        """
+        A message ngen received, a bounce included, is only there to be read:
+        sending it would put somebody else's mail on the wire as ngen's own.
+        """
+        logger.warning(
+            "EmailQueue.%s: id=%s was received, not sent by ngen, skipping",
+            action_name,
+            email_message.id,
+        )
+        return Response(
+            {"error": "A received email cannot be sent"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="send",
+        permission_classes=[ActionPermission],
+    )
     def send_queued(self, request, pk=None):
         email_message = self.get_object()
+        if email_message.is_inbound:
+            return self.received_cannot_be_sent(email_message, "send")
         if email_message.status == models.EmailMessage.Status.SENT:
             logger.warning("EmailQueue.send: id=%s already sent, skipping", email_message.id)
             return Response(
@@ -72,13 +113,24 @@ class EmailMessageViewSet(viewsets.ModelViewSet):
         )
         return Response({"status": "dispatched", "id": email_message.id})
 
-    @action(detail=False, methods=["post"], url_path="send_all_pending")
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path="send_all_pending",
+        permission_classes=[ActionPermission],
+    )
     def send_all_pending(self, request):
+        # a received message is never pending, and would not be sent if it were
         pending = models.EmailMessage.objects.filter(
-            status=models.EmailMessage.Status.PENDING
+            status=models.EmailMessage.Status.PENDING, is_inbound=False
         )
-        ids = list(pending.values_list("id", flat=True))
-        pending.update(status=models.EmailMessage.Status.SENDING)
+        # the rows are held while they change, so that two of these at once
+        # do not dispatch the same message twice
+        with transaction.atomic():
+            ids = list(pending.select_for_update().values_list("id", flat=True))
+            models.EmailMessage.objects.filter(id__in=ids).update(
+                status=models.EmailMessage.Status.SENDING
+            )
         for email_id in ids:
             async_send_email.delay(email_id)
         logger.info(
@@ -89,9 +141,16 @@ class EmailMessageViewSet(viewsets.ModelViewSet):
         )
         return Response({"status": "dispatched", "count": len(ids)})
 
-    @action(detail=True, methods=["post"], url_path="resend")
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="resend",
+        permission_classes=[ActionPermission],
+    )
     def resend(self, request, pk=None):
         original = self.get_object()
+        if original.is_inbound:
+            return self.received_cannot_be_sent(original, "resend")
         if original.status not in (
             models.EmailMessage.Status.SENT,
             models.EmailMessage.Status.CANCELLED,
@@ -132,49 +191,43 @@ class EmailMessageViewSet(viewsets.ModelViewSet):
             status=status.HTTP_201_CREATED,
         )
 
-    @action(detail=True, methods=["post"], url_path="discard")
-    def discard(self, request, pk=None):
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="cancel",
+        permission_classes=[ActionPermission],
+    )
+    def cancel(self, request, pk=None):
+        """
+        Takes a message off the queue, whether it is still waiting to be sent
+        or already on its way. The worker skips a cancelled message when it
+        picks it up; one it is already handing to the mail server cannot be
+        called back, and ends as sent or failed, as it really went.
+        """
         email_message = self.get_object()
-        if email_message.status == models.EmailMessage.Status.SENT:
+        changes = {"status": models.EmailMessage.Status.CANCELLED}
+        # why it was cancelled, when the client says so: kept where the queue
+        # shows the last thing that happened to a message
+        reason = request.data.get("reason") if isinstance(request.data, dict) else None
+        if isinstance(reason, str):
+            reason = reason.replace("\x00", "").strip()[:2000]
+            if reason:
+                changes["last_error"] = reason
+        # in one statement, on the status it has now: a message the worker
+        # has just finished with is not written over
+        cancelled = models.EmailMessage.objects.filter(
+            pk=email_message.pk,
+            status__in=(
+                models.EmailMessage.Status.PENDING,
+                models.EmailMessage.Status.SENDING,
+                models.EmailMessage.Status.RETRYING,
+            ),
+        ).update(**changes)
+        if not cancelled:
             return Response(
-                {"error": "Cannot discard an already sent email"},
+                {"error": "Only pending or dispatched emails can be cancelled"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if email_message.status == models.EmailMessage.Status.FAILED:
-            return Response(
-                {"error": "Cannot discard an already failed email"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        if email_message.status == models.EmailMessage.Status.CANCELLED:
-            return Response(
-                {"error": "Email already discarded"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        reason = request.data.get("reason", "cancelado por usuario")
-        email_message.status = models.EmailMessage.Status.CANCELLED
-        email_message.last_error = reason
-        email_message.save(update_fields=["status", "last_error"])
-        logger.info(
-            "EmailQueue.discard: id=%s cancelled reason='%s' user=%s",
-            email_message.id,
-            reason,
-            request.user,
-        )
-        return Response({"status": "discarded", "id": email_message.id})
-
-    @action(detail=True, methods=["post"], url_path="cancel")
-    def cancel_dispatched(self, request, pk=None):
-        email_message = self.get_object()
-        if email_message.status not in (
-            models.EmailMessage.Status.SENDING,
-            models.EmailMessage.Status.RETRYING,
-        ):
-            return Response(
-                {"error": "Only dispatched emails can be cancelled"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        email_message.status = models.EmailMessage.Status.CANCELLED
-        email_message.save(update_fields=["status"])
         logger.info(
             "EmailQueue.cancel: id=%s cancelled by user=%s",
             email_message.id,
@@ -182,9 +235,16 @@ class EmailMessageViewSet(viewsets.ModelViewSet):
         )
         return Response({"status": "cancelled", "id": email_message.id})
 
-    @action(detail=True, methods=["post"], url_path="retry")
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="retry",
+        permission_classes=[ActionPermission],
+    )
     def retry(self, request, pk=None):
         original = self.get_object()
+        if original.is_inbound:
+            return self.received_cannot_be_sent(original, "retry")
         if original.status != models.EmailMessage.Status.FAILED:
             return Response(
                 {"error": "Only failed emails can be retried"},
@@ -278,7 +338,12 @@ class EmailMessageViewSet(viewsets.ModelViewSet):
             "last_error": email_message.last_error,
         })
 
-    @action(detail=False, methods=["post"], url_path="send_email")
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path="send_email",
+        permission_classes=[ActionPermission],
+    )
     def send_email(self, request):
         try:
             validation = self.validate_params(request)

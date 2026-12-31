@@ -138,7 +138,7 @@ class TestEmailMessage(APITestCaseWithLogin):
     @override_settings(CELERY_TASK_ALWAYS_EAGER=True)
     def test_email_message_patch(self):
         """
-        This will test successful Communication Channel PUT
+        A message is a record of the mail system: it is not edited
         """
 
         email_message = EmailMessage.objects.create(
@@ -157,9 +157,9 @@ class TestEmailMessage(APITestCaseWithLogin):
         json_data = {"body": "New body"}
 
         response = self.client.patch(self.url_detail(email_message.pk), data=json_data)
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
         email_message.refresh_from_db()
-        self.assertEqual(email_message.body, "New body")
+        self.assertEqual(email_message.body, "Test body")
 
     @use_test_email_env()
     @override_settings(CELERY_TASK_ALWAYS_EAGER=True)

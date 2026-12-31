@@ -276,10 +276,9 @@ class TestEmailAttachments(APITestCase):
             },
             format="json",
         )
-        self.assertEqual(response.status_code, 201, response.data)
-        self.assertEqual(
-            EmailMessage.objects.get(pk=response.data["id"]).attachments, []
-        )
+        # nothing is created through the resource at all
+        self.assertEqual(response.status_code, 405, response.data)
+        self.assertFalse(EmailMessage.objects.exists())
 
     def test_the_attachments_are_not_changed_through_the_api_either(self):
         user = user_with("queuer", "view_emailmessage", "change_emailmessage")
@@ -307,7 +306,7 @@ class TestEmailAttachments(APITestCase):
                 response = getattr(client_for(user), method)(
                     f"/api/emailmessage/{message.pk}/", data, format="json"
                 )
-                self.assertEqual(response.status_code, 200, response.data)
+                self.assertEqual(response.status_code, 405, response.data)
                 message.refresh_from_db()
                 self.assertEqual(
                     message.attachments,

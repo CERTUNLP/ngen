@@ -93,6 +93,7 @@ def _store_inbound_emails(messages):
             ),
             status=EmailMessage.Status.SENT,
             last_error=str(error).replace("\x00", "�")[:2000],
+            is_inbound=True,
         )
         try:
             with transaction.atomic():
@@ -671,6 +672,16 @@ def async_send_email(self, email_message_id: int):
             email_message.status,
         )
         return {"status": "skipped", "message": f"Email {email_message_id} was {email_message.status}"}
+
+    # The views refuse to send a received message; this is the last door, for
+    # one that was dispatched before it was marked as received. It is left as
+    # it is: cancelling it takes it off the queue
+    if email_message.is_inbound:
+        logger.warning(
+            "async_send_email: id=%s was received, not sent by ngen, skipping",
+            email_message_id,
+        )
+        return {"status": "skipped", "message": f"Email {email_message_id} was received"}
 
     mail_conf = {
         "host": config.EMAIL_HOST,

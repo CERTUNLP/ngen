@@ -3,8 +3,13 @@ import { Badge, Button, Modal, Row, Spinner, Table } from "react-bootstrap";
 import CrudButton from "components/Button/CrudButton";
 import { useTranslation } from "react-i18next";
 import { getEmailFailmsg } from "api/services/emailqueue";
+import { currentUserHasPermissions } from "utils/permissions";
 
 const statusBadge = (message, t, onClickError) => {
+  // a message ngen received is stored as sent: say what it is
+  if (message.is_inbound && message.status === "sent") {
+    return <Badge bg="secondary">{t("ngen.email_queue.received")}</Badge>;
+  }
   if (message.status === "failed") {
     return (
       <Badge
@@ -43,13 +48,17 @@ const statusBadge = (message, t, onClickError) => {
 };
 
 const retryColumn = (msg, t, onRetry, sendingId) => {
-  if (msg.status !== "failed") return <span className="text-muted">-</span>;
+  // a received message is only there to be read
+  if (msg.status !== "failed" || msg.is_inbound) return <span className="text-muted">-</span>;
   if (msg.retried) {
     return (
       <span className="text-success" title={t("ngen.email_queue.already_retried")}>
         <i className="fas fa-check-circle" /> {t("ngen.email_queue.retried")}
       </span>
     );
+  }
+  if (!currentUserHasPermissions("send_emailmessage")) {
+    return <span className="text-muted">-</span>;
   }
   return (
     <CrudButton
@@ -70,7 +79,6 @@ const TableEmailQueue = ({
   onResend,
   onRetry,
   onCancel,
-  onDiscard,
   onShowDetail,
 }) => {
   const { t } = useTranslation();
@@ -162,49 +170,45 @@ const TableEmailQueue = ({
                 <td>{retryColumn(msg, t, onRetry, sendingId)}</td>
                 <td className="text-nowrap">
                   <CrudButton type="read" name="" text={t("w.view")} onClick={() => onShowDetail(msg)} />
-                  {msg.status === "pending" && (
-                    <>
-                      <CrudButton
-                        type="check"
-                        name=""
-                        text={t("ngen.email_queue.send_now")}
-                        onClick={() => onSendNow(msg)}
-                        disabled={sendingId === msg.id}
-                      />
-                      <CrudButton
-                        type="delete"
-                        name=""
-                        text={t("ngen.email_queue.discard")}
-                        onClick={() => onDiscard(msg)}
-                        disabled={sendingId === msg.id}
-                      />
-                    </>
+                  {msg.status === "pending" && !msg.is_inbound && (
+                    <CrudButton
+                      type="check"
+                      name=""
+                      text={t("ngen.email_queue.send_now")}
+                      onClick={() => onSendNow(msg)}
+                      disabled={sendingId === msg.id}
+                      permissions="send_emailmessage"
+                    />
                   )}
-                  {(msg.status === "sending" || msg.status === "retrying") && (
+                  {/* one way to take a message off the queue, waiting or on its way */}
+                  {(msg.status === "pending" || msg.status === "sending" || msg.status === "retrying") && (
                     <CrudButton
                       type="delete"
                       name=""
                       text={t("ngen.email_queue.cancel")}
                       onClick={() => onCancel(msg)}
                       disabled={sendingId === msg.id}
+                      permissions="cancel_emailmessage"
                     />
                   )}
-                  {msg.status === "sent" && (
+                  {msg.status === "sent" && !msg.is_inbound && (
                     <CrudButton
                       type="create"
                       name=""
                       text={t("ngen.email_queue.resend")}
                       onClick={() => onResend(msg)}
                       disabled={sendingId === msg.id}
+                      permissions="send_emailmessage"
                     />
                   )}
-                  {msg.status === "cancelled" && (
+                  {msg.status === "cancelled" && !msg.is_inbound && (
                     <CrudButton
                       type="create"
                       name=""
                       text={t("ngen.email_queue.resend")}
                       onClick={() => onResend(msg)}
                       disabled={sendingId === msg.id}
+                      permissions="send_emailmessage"
                     />
                   )}
                 </td>

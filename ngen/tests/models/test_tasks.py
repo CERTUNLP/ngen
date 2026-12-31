@@ -480,6 +480,7 @@ class TestRetrieveEmails(TasksTestCase):
             EmailMessage(
                 root_message_id="<ok@x>", message_id="<ok@x>", subject="ok",
                 senders=[], recipients=[], body="b", status="sent",
+                is_inbound=True,
             ),
             EmailMessage(
                 # varchar(255) overflow -> DataError on insert
@@ -495,6 +496,9 @@ class TestRetrieveEmails(TasksTestCase):
         self.assertEqual(result["status"], "success")
         self.assertTrue(EmailMessage.objects.filter(message_id="<ok@x>").exists())
         placeholder = EmailMessage.objects.get(message_id="<toolong@x>")
+        # both are stored as received, the record kept in its place included
+        self.assertTrue(EmailMessage.objects.get(message_id="<ok@x>").is_inbound)
+        self.assertTrue(placeholder.is_inbound)
         self.assertEqual(placeholder.root_message_id, "<caseroot@x>")
         # References keep the case root first, so replies to the placeholder
         # stay in the case conversation.
@@ -544,6 +548,7 @@ class TestRetrieveEmails(TasksTestCase):
                 body="no legible",
                 status="sent",
                 last_error="boom",
+                is_inbound=True,
             ),
         ]
 
@@ -551,6 +556,8 @@ class TestRetrieveEmails(TasksTestCase):
 
         stored = EmailMessage.objects.get(message_id="<err@x>")
         self.assertEqual(stored.last_error, "boom")
+        # stored in one go (bulk_create): the mark travels with it
+        self.assertTrue(stored.is_inbound)
         instance.mark_emails_as_read.assert_called_once_with(unread)
 
 

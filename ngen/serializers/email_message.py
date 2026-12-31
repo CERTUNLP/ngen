@@ -33,11 +33,13 @@ class EmailMessageListSerializer(serializers.ModelSerializer):
             "attachment_count",
             "recipient_count",
             "has_error",
+            "is_inbound",
         ]
 
-        # The files of a message are placed by ngen (an export, an inbound
-        # mail): a path taken from the api would be read by the worker as is
-        read_only_fields = ["attachments", "size", "retried", "retry_count"]
+        # A message is a record of the mail system: what ngen sent, what it
+        # received and how it went. Nothing in it is written through the api,
+        # the queue actions are what moves it
+        read_only_fields = fields
 
     def get_has_error(self, obj):
         return bool(obj.last_error)
@@ -56,6 +58,4 @@ class EmailMessageSerializer(EmailMessageListSerializer):
             "body_html",
             "last_error",
         ]
-        read_only_fields = EmailMessageListSerializer.Meta.read_only_fields + [
-            "last_error"
-        ]
+        read_only_fields = fields

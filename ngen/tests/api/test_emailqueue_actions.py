@@ -153,7 +153,7 @@ class TestResendEndpoint(APITestCaseWithLogin):
         self.assertIn(clone.status, ("sending", "retrying"))
 
 
-class TestDiscardEndpoint(APITestCaseWithLogin):
+class TestCancelEndpoint(APITestCaseWithLogin):
     fixtures = ["tests/priority.json", "tests/user.json", "tests/taxonomy.json", "tests/feed.json", "tests/tlp.json"]
 
     @classmethod
@@ -163,41 +163,88 @@ class TestDiscardEndpoint(APITestCaseWithLogin):
 
     @use_test_email_env()
     @CELERY_EAGER
-    def test_discard_marks_as_failed_with_default_reason(self):
+    def test_cancel_takes_a_pending_message_off_the_queue(self):
         msg = _make_email(status="pending")
-        response = self.client.post(f"{self.url_list}{msg.id}/discard/", {}, format="json")
+        response = self.client.post(f"{self.url_list}{msg.id}/cancel/")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data["status"], "discarded")
+        self.assertEqual(response.data["status"], "cancelled")
         msg.refresh_from_db()
         self.assertEqual(msg.status, "cancelled")
-        self.assertEqual(msg.last_error, "cancelado por usuario")
+        self.assertIsNone(msg.last_error)
 
     @use_test_email_env()
     @CELERY_EAGER
-    def test_discard_marks_as_failed_with_custom_reason(self):
+    def test_cancel_takes_a_dispatched_message_off_the_queue(self):
+        for dispatched in ("sending", "retrying"):
+            with self.subTest(status=dispatched):
+                msg = _make_email(status=dispatched)
+                response = self.client.post(
+                    f"{self.url_list}{msg.id}/cancel/", {}, format="json"
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data["status"], "cancelled")
+                msg.refresh_from_db()
+                self.assertEqual(msg.status, "cancelled")
+
+    @use_test_email_env()
+    @CELERY_EAGER
+    def test_cancel_keeps_the_reason_it_is_given(self):
         msg = _make_email(status="pending")
-        response = self.client.post(f"{self.url_list}{msg.id}/discard/", {"reason": "spam"}, format="json")
+        response = self.client.post(
+            f"{self.url_list}{msg.id}/cancel/", {"reason": " spam "}, format="json"
+        )
         self.assertEqual(response.status_code, 200)
         msg.refresh_from_db()
         self.assertEqual(msg.last_error, "spam")
 
     @use_test_email_env()
     @CELERY_EAGER
-    def test_discard_rejects_already_sent(self):
-        msg = _make_email(status="sent")
-        response = self.client.post(f"{self.url_list}{msg.id}/discard/", {}, format="json")
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("already sent", response.data["error"])
+    def test_cancel_bounds_and_cleans_the_reason(self):
+        msg = _make_email(status="pending")
+        response = self.client.post(
+            f"{self.url_list}{msg.id}/cancel/",
+            {"reason": "a\x00b" + "x" * 3000},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        msg.refresh_from_db()
+        self.assertEqual(msg.last_error, "ab" + "x" * 1998)
 
     @use_test_email_env()
     @CELERY_EAGER
-    def test_discard_allows_limbo_dispatched(self):
-        msg = _make_email(status="sending")
-        response = self.client.post(f"{self.url_list}{msg.id}/discard/", {}, format="json")
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data["status"], "discarded")
+    def test_cancel_ignores_a_reason_that_is_not_text(self):
+        for body in ({"reason": ["spam"]}, {"reason": 5}, {"reason": "  "}, ["spam"]):
+            with self.subTest(body=body):
+                msg = _make_email(status="pending")
+                response = self.client.post(
+                    f"{self.url_list}{msg.id}/cancel/", body, format="json"
+                )
+                self.assertEqual(response.status_code, 200)
+                msg.refresh_from_db()
+                self.assertEqual(msg.status, "cancelled")
+                self.assertIsNone(msg.last_error)
+
+    @use_test_email_env()
+    @CELERY_EAGER
+    def test_cancel_rejects_a_message_that_is_no_longer_queued(self):
+        for finished in ("sent", "failed", "cancelled"):
+            with self.subTest(status=finished):
+                msg = _make_email(status=finished)
+                response = self.client.post(
+                    f"{self.url_list}{msg.id}/cancel/", {}, format="json"
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("can be cancelled", response.data["error"])
+                msg.refresh_from_db()
+                self.assertEqual(msg.status, finished)
+
+    def test_discard_is_gone(self):
+        # it was the same as cancelling a pending message
+        msg = _make_email(status="pending")
+        response = self.client.post(f"{self.url_list}{msg.id}/discard/")
+        self.assertEqual(response.status_code, 404)
         msg.refresh_from_db()
-        self.assertEqual(msg.status, "cancelled")
+        self.assertEqual(msg.status, "pending")
 
 
 class TestRetryEndpoint(APITestCaseWithLogin):
