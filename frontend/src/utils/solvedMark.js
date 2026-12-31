@@ -43,4 +43,27 @@ const caseSolvedAction = (caseItem) => {
   return solved > 0 ? "unmark" : null;
 };
 
-export { isNetworkAdminUrl, eventSolvedAction, caseSolvedAction };
+/**
+ * The counters of a case after its events were marked or unmarked, from what
+ * the API answered and not from what the row showed, which may be old: the
+ * events the action reached are now all solved, or none of them is.
+ *
+ * The events it left out (`skipped`) are of other networks. The network admin
+ * API does not count them. The API of the analysts does, and only leaves
+ * events out for a user who may not edit events: how many of those are solved
+ * is not in the answer, so what the row showed of them is kept.
+ */
+const caseSolvedCounters = (caseItem, answer) => {
+  const { marked, already_solved = 0, unmarked = 0, not_solved = 0, skipped = 0 } = answer || {};
+  const marking = marked !== undefined;
+  const reached = marking ? marked + already_solved : unmarked + not_solved;
+  const solved = marking ? reached : 0;
+  if (isNetworkAdminUrl(caseItem?.url) || !skipped) {
+    return { events_solved: solved, events_total: reached };
+  }
+  const total = reached + skipped;
+  const before = (caseItem?.events_solved || 0) + (marking ? marked : -unmarked);
+  return { events_solved: Math.min(Math.max(before, solved), total), events_total: total };
+};
+
+export { isNetworkAdminUrl, eventSolvedAction, caseSolvedAction, caseSolvedCounters };

@@ -156,14 +156,30 @@ describe("solved mark in the table of cases", () => {
     expect(screen.getAllByTitle("ngen.case.events_solved.mark")).toHaveLength(2);
   });
 
-  it("keeps the counter of an analyst within the events of the case", async () => {
-    unmarkCaseEventsSolved.mockResolvedValue({ data: { unmarked: 1, not_solved: 1, skipped: 0 } });
-    renderTable([caseItem({ url: `${ANALYST}3/`, events_solved: 1 })]);
+  it("shows what the API answered when the row was old", async () => {
+    // The row says 0/2: another user marked one of the events meanwhile
+    markCaseEventsSolved.mockResolvedValue({ data: { marked: 1, already_solved: 1, skipped: 0 } });
+    renderTable([caseItem()]);
+
+    fireEvent.click(markButton());
+    fireEvent.click(confirmButton("mark"));
+
+    await waitFor(() => expect(screen.getByText(counter(2, 2))).not.toBeNull());
+    expect(markButton()).toBeNull();
+    expect(unmarkButton()).not.toBeNull();
+  });
+
+  it("brings the row up to date and still reloads the list in the tables that do", async () => {
+    const response = { data: { unmarked: 1, not_solved: 1, skipped: 0 } };
+    unmarkCaseEventsSolved.mockResolvedValue(response);
+    const setIfModify = vi.fn();
+    renderTable([caseItem({ url: `${ANALYST}3/`, events_solved: 1 })], { setIfModify });
 
     fireEvent.click(unmarkButton());
     fireEvent.click(confirmButton("unmark"));
 
     await waitFor(() => expect(screen.getByText(counter(0, 2))).not.toBeNull());
+    expect(setIfModify).toHaveBeenCalledWith(response);
     expect(unmarkButton()).toBeNull();
     expect(markButton()).toBeNull();
   });

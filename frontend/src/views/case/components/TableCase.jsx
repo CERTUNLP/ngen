@@ -19,7 +19,7 @@ import { getState } from "api/services/states";
 import apiInstance from "api/api";
 import setAlert from "utils/setAlert";
 import { SolvedEventsBadge } from "components/Badges/SolvedBadge";
-import { caseSolvedAction } from "utils/solvedMark";
+import { caseSolvedAction, caseSolvedCounters } from "utils/solvedMark";
 
 
 
@@ -153,14 +153,7 @@ const TableCase = ({
       .then((response) => {
         // The counter of the row follows what the API answered: not every
         // table of cases reloads its list, and the ones that do replace it
-        const { marked = 0, unmarked = 0 } = response?.data || {};
-        setList((current) =>
-          current.map((item) => {
-            if (item.url !== caseUrl) return item;
-            const solved = (item.events_solved || 0) + marked - unmarked;
-            return { ...item, events_solved: Math.min(Math.max(solved, 0), item.events_total || 0) };
-          })
-        );
+        setList((current) => current.map((item) => (item.url === caseUrl ? { ...item, ...caseSolvedCounters(item, response?.data) } : item)));
         if (setIfModify) setIfModify(response);
         setSolvedMarkInfo(null);
       })

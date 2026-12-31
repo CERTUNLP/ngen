@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { caseSolvedAction, eventSolvedAction, isNetworkAdminUrl } from "./solvedMark";
+import { caseSolvedAction, caseSolvedCounters, eventSolvedAction, isNetworkAdminUrl } from "./solvedMark";
 
 /**
  * Who is offered what about the solved mark: a network admin marks and
@@ -68,5 +68,63 @@ describe("caseSolvedAction", () => {
     expect(caseSolvedAction(networkAdminCase(0, 0))).toBe(null);
     expect(caseSolvedAction({ url: `${ANALYST}case/3/` })).toBe(null);
     expect(caseSolvedAction(undefined)).toBe(null);
+  });
+});
+
+describe("caseSolvedCounters", () => {
+  const networkAdminCase = (events_solved, events_total) => ({ url: `${NETWORK_ADMIN}case/3/`, events_solved, events_total });
+  const analystCase = (events_solved, events_total) => ({ url: `${ANALYST}case/3/`, events_solved, events_total });
+
+  it("takes the counters from the answer, not from a row that may be old", () => {
+    // The row said 0/2, and another user had marked one meanwhile
+    expect(caseSolvedCounters(analystCase(0, 2), { marked: 1, already_solved: 1, skipped: 0 })).toEqual({
+      events_solved: 2,
+      events_total: 2
+    });
+    expect(caseSolvedCounters(analystCase(2, 2), { unmarked: 1, not_solved: 1, skipped: 0 })).toEqual({
+      events_solved: 0,
+      events_total: 2
+    });
+    // And an event had been added to the case
+    expect(caseSolvedCounters(analystCase(1, 2), { marked: 2, already_solved: 1, skipped: 0 })).toEqual({
+      events_solved: 3,
+      events_total: 3
+    });
+  });
+
+  it("does not count to a network admin the events of other networks that were left out", () => {
+    expect(caseSolvedCounters(networkAdminCase(0, 2), { marked: 2, already_solved: 0, skipped: 3 })).toEqual({
+      events_solved: 2,
+      events_total: 2
+    });
+    expect(caseSolvedCounters(networkAdminCase(2, 2), { unmarked: 2, not_solved: 0, skipped: 3 })).toEqual({
+      events_solved: 0,
+      events_total: 2
+    });
+  });
+
+  it("keeps what the row told of the events the API of the analysts left out", () => {
+    // Four events, one of them reached: the solved ones among the other three stay
+    expect(caseSolvedCounters(analystCase(2, 4), { marked: 1, already_solved: 0, skipped: 3 })).toEqual({
+      events_solved: 3,
+      events_total: 4
+    });
+    expect(caseSolvedCounters(analystCase(3, 4), { unmarked: 1, not_solved: 0, skipped: 3 })).toEqual({
+      events_solved: 2,
+      events_total: 4
+    });
+    // Never under the ones just marked nor over the events of the case
+    expect(caseSolvedCounters(analystCase(0, 4), { marked: 0, already_solved: 1, skipped: 3 })).toEqual({
+      events_solved: 1,
+      events_total: 4
+    });
+    expect(caseSolvedCounters(analystCase(9, 4), { marked: 1, already_solved: 0, skipped: 3 })).toEqual({
+      events_solved: 4,
+      events_total: 4
+    });
+    expect(caseSolvedCounters(analystCase(0, 4), { unmarked: 1, not_solved: 0, skipped: 3 })).toEqual({
+      events_solved: 0,
+      events_total: 4
+    });
   });
 });
