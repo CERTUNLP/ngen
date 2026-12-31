@@ -130,8 +130,42 @@ describe("solved mark in the table of cases", () => {
     fireEvent.click(confirmButton("unmark"));
 
     expect(unmarkCaseEventsSolved).toHaveBeenCalledWith(`${NETWORK_ADMIN}3/`);
-    // A table that reloads nothing closes the question all the same
     await waitFor(() => expect(screen.queryByText("ngen.case.events_solved.unmark.confirm")).toBeNull());
+  });
+
+  it("brings the counter and the button of the row up to date in a table that reloads nothing", async () => {
+    markCaseEventsSolved.mockResolvedValue({ data: { marked: 1, already_solved: 1, skipped: 3 } });
+    unmarkCaseEventsSolved.mockResolvedValue({ data: { unmarked: 2, not_solved: 0, skipped: 3 } });
+    // No setIfModify: the tables of a modal or of the detail of an event
+    renderTable([caseItem({ events_solved: 1 }), caseItem({ url: `${NETWORK_ADMIN}4/`, events_solved: 0 })]);
+
+    expect(screen.getByText(counter(1, 2))).not.toBeNull();
+    fireEvent.click(screen.getAllByTitle("ngen.case.events_solved.mark")[0]);
+    fireEvent.click(confirmButton("mark"));
+
+    // The row of the case that was marked, and no other
+    await waitFor(() => expect(screen.getByText(counter(2, 2))).not.toBeNull());
+    expect(screen.getByText(counter(0, 2))).not.toBeNull();
+    expect(screen.getAllByTitle("ngen.case.events_solved.mark")).toHaveLength(1);
+
+    fireEvent.click(unmarkButton());
+    fireEvent.click(confirmButton("unmark"));
+
+    await waitFor(() => expect(screen.getAllByText(counter(0, 2))).toHaveLength(2));
+    expect(unmarkButton()).toBeNull();
+    expect(screen.getAllByTitle("ngen.case.events_solved.mark")).toHaveLength(2);
+  });
+
+  it("keeps the counter of an analyst within the events of the case", async () => {
+    unmarkCaseEventsSolved.mockResolvedValue({ data: { unmarked: 1, not_solved: 1, skipped: 0 } });
+    renderTable([caseItem({ url: `${ANALYST}3/`, events_solved: 1 })]);
+
+    fireEvent.click(unmarkButton());
+    fireEvent.click(confirmButton("unmark"));
+
+    await waitFor(() => expect(screen.getByText(counter(0, 2))).not.toBeNull());
+    expect(unmarkButton()).toBeNull();
+    expect(markButton()).toBeNull();
   });
 
   it("offers an analyst only to take the marks away, as soon as there is one", () => {

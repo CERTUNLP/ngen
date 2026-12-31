@@ -148,9 +148,19 @@ const TableCase = ({
     if (!solvedMarkInfo || changingSolvedMark) return;
     setChangingSolvedMark(true);
     const request = solvedMarkInfo.action === "mark" ? markCaseEventsSolved : unmarkCaseEventsSolved;
-    request(solvedMarkInfo.caseUrl)
+    const caseUrl = solvedMarkInfo.caseUrl;
+    request(caseUrl)
       .then((response) => {
-        // Not every table of cases reloads its list
+        // The counter of the row follows what the API answered: not every
+        // table of cases reloads its list, and the ones that do replace it
+        const { marked = 0, unmarked = 0 } = response?.data || {};
+        setList((current) =>
+          current.map((item) => {
+            if (item.url !== caseUrl) return item;
+            const solved = (item.events_solved || 0) + marked - unmarked;
+            return { ...item, events_solved: Math.min(Math.max(solved, 0), item.events_total || 0) };
+          })
+        );
         if (setIfModify) setIfModify(response);
         setSolvedMarkInfo(null);
       })
