@@ -7,6 +7,9 @@ class CustomModelPermissions(DjangoModelPermissions):
     def __init__(self):
         self.perms_map = copy.deepcopy(self.perms_map)  # from EunChong's answer
         self.perms_map["GET"] = ["%(app_label)s.view_%(model_name)s"]
+        # HEAD runs the handler of GET: it asks for the same, or it would tell
+        # whoever may not read which objects exist and how big they are
+        self.perms_map["HEAD"] = self.perms_map["GET"]
 
 
 class CustomModelPermissionsOrMinified(DjangoModelPermissions):
@@ -17,6 +20,7 @@ class CustomModelPermissionsOrMinified(DjangoModelPermissions):
             "%(app_label)s.view_%(model_name)s",
             "%(app_label)s.view_minified_%(model_name)s",
         ]
+        self.perms_map["HEAD"] = self.perms_map["GET"]
 
     def has_permission(self, request, view):
         if not request.user or (
