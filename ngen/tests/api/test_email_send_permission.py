@@ -389,6 +389,30 @@ class TestEmailActionsPermissions(APITestCase):
                     message.status, "cancelled" if answer == 200 else status
                 )
 
+    def test_cancelling_does_not_write_over_what_the_worker_just_finished(self):
+        # the worker ends the message between the request finding it and
+        # cancelling it
+        client = client_for(user_with("remover", "cancel_emailmessage"))
+        message = make_email(status="sending")
+        finished = EmailMessage.objects.filter(pk=message.pk)
+
+        def worker_finishes(view):
+            finished.update(status="sent")
+            return message
+
+        with patch(
+            "ngen.views.email_message.EmailMessageViewSet.get_object",
+            autospec=True,
+            side_effect=worker_finishes,
+        ):
+            response = client.post(
+                f"/api/emailmessage/{message.pk}/cancel/", {"reason": "late"}
+            )
+        self.assertEqual(response.status_code, 400, response.data)
+        message.refresh_from_db()
+        self.assertEqual(message.status, "sent")
+        self.assertIsNone(message.last_error)
+
     def test_a_cancelled_message_is_not_sent_by_the_worker(self):
         client = client_for(user_with("remover", "cancel_emailmessage"))
         message = make_email(status="sending")
@@ -443,6 +467,17 @@ class TestEmailActionsPermissions(APITestCase):
             with self.subTest(url=url):
                 self.assertEqual(viewer.head(url).status_code, 200)
         self.assertEqual(viewer.head(urls[-1]).status_code, 404)
+
+    def test_head_asks_for_what_get_asks_for_where_the_minified_one_is_enough(self):
+        url = "/api/administration/tlp/"
+        nobody = client_for(user_with("nobody"))
+        self.assertEqual(nobody.get(url).status_code, 403)
+        self.assertEqual(nobody.head(url).status_code, 403)
+        for codename in ("view_tlp", "view_minified_tlp"):
+            with self.subTest(codename=codename):
+                reader = client_for(user_with(f"reader_{codename}", codename))
+                self.assertEqual(reader.get(url).status_code, 200)
+                self.assertEqual(reader.head(url).status_code, 200)
 
     def test_reading_the_queue_still_needs_the_view_permission_only(self):
         message = make_email()
@@ -765,7 +800,12 @@ class TestReceivedMessagesMigration(TestCase):
         ]
         odd += [
             self.stored(senders)
-            for senders in ([{}], ["victim@other.test"], [{"email": None}])
+            for senders in (
+                [{}],
+                ["victim@other.test"],
+                [{"email": None}],
+                [{"email": " "}],
+            )
         ]
         received = self.stored(self.VICTIM)
         self.migrate()
