@@ -58,6 +58,13 @@ class EventSolvedMarkTestCase(APITestCase):
         cls.user = cls.create_user("netadmin", "Network Admin")
         cls.other_user = cls.create_user("othernetadmin", "Network Admin")
         cls.analyst = cls.create_user("analyst", "Analist")
+        cls.administrator = cls.create_user("administrator", "Administrator")
+        cls.responder = cls.create_user("responder", "Incident Responder")
+        cls.superuser = User.objects.create_superuser(
+            username="root", email="root@ngen.test", password="root"
+        )
+        # An analyst who is a contact of a network too
+        cls.dual = cls.create_user("dual", "Analist")
 
         cls.contact, cls.network = cls.create_network(
             "10.10.0.0/16", "Own entity", cls.user
@@ -65,6 +72,7 @@ class EventSolvedMarkTestCase(APITestCase):
         cls.other_contact, cls.other_network = cls.create_network(
             "192.168.0.0/16", "Other entity", cls.other_user
         )
+        cls.contact.users.add(cls.dual)
 
         cls.own_event = cls.create_event("10.10.1.1")
         cls.own_event_2 = cls.create_event("10.10.1.2")
@@ -130,6 +138,7 @@ class EventSolvedMarkTestCase(APITestCase):
         self.client = self.client_for(self.user)
         self.other_client = self.client_for(self.other_user)
         self.analyst_client = self.client_for(self.analyst)
+        self.dual_client = self.client_for(self.dual)
 
     @staticmethod
     def client_for(user):
@@ -266,17 +275,33 @@ class EventSolvedMarkTestCase(APITestCase):
         for group in ("Network Admin", "Analist"):
             Group.objects.get(name=group).permissions.remove(permission)
 
-        for client in (self.client, self.analyst_client):
+        for client in (self.client, self.analyst_client, self.dual_client):
             for action in ("mark", "unmark"):
-                response = client.post(self.event_url(self.own_event, action))
-                self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+                for network_admin in (True, False):
+                    for url in (
+                        self.event_url(self.own_event, action, network_admin),
+                        self.case_url(self.own_case, action, network_admin),
+                    ):
+                        response = client.post(url)
+                        self.assertEqual(
+                            response.status_code, status.HTTP_403_FORBIDDEN
+                        )
         self.assert_solved(self.own_event, False)
 
     def test_anonymous_cannot_mark(self):
-        response = APIClient().post(self.event_url(self.own_event))
+        self.mark(self.own_event_2)
 
-        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        for action in ("mark", "unmark"):
+            for network_admin in (True, False):
+                for url in (
+                    self.event_url(self.own_event, action, network_admin),
+                    self.event_url(self.own_event_2, action, network_admin),
+                    self.case_url(self.own_case, action, network_admin),
+                ):
+                    response = APIClient().post(url)
+                    self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
         self.assert_solved(self.own_event, False)
+        self.assert_solved(self.own_event_2)
 
     def test_mark_only_answers_post(self):
         for action in ("mark", "unmark"):
@@ -360,6 +385,195 @@ class EventSolvedMarkTestCase(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assert_solved(self.own_event, False)
+
+    # The other roles: whoever edits events marks as the analyst does, and
+    # whoever only reads them sees the marks
+
+    def test_administrator_and_superuser_mark_and_unmark_any_event(self):
+        for user in (self.administrator, self.superuser):
+            client = self.client_for(user)
+            for event in (self.own_event, self.other_event):
+                response = client.post(self.event_url(event, network_admin=False))
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                self.assert_solved(event)
+                mark = event.solved_marks.get()
+                self.assertEqual(mark.user, user)
+                self.assertIsNone(mark.contact)
+                data = self.detail(client, event, network_admin=False)
+                self.assertEqual(data["solved_by"], user.username)
+
+                response = client.post(
+                    self.event_url(event, "unmark", network_admin=False)
+                )
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                self.assert_solved(event, False)
+
+            response = client.post(self.case_url(self.shared_case, network_admin=False))
+            self.assertEqual(
+                response.data, {"marked": 2, "already_solved": 0, "skipped": 0}
+            )
+            response = client.post(
+                self.case_url(self.shared_case, "unmark", network_admin=False)
+            )
+            self.assertEqual(
+                response.data, {"unmarked": 2, "not_solved": 0, "skipped": 0}
+            )
+            self.assert_solved(self.other_event, False)
+
+    def test_administrator_and_superuser_unmark_what_a_network_admin_marked(self):
+        for user in (self.administrator, self.superuser):
+            self.mark(self.own_event)
+
+            response = self.client_for(user).post(
+                self.event_url(self.own_event, "unmark", network_admin=False)
+            )
+
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            self.assert_solved(self.own_event, False)
+
+    def test_incident_responder_sees_the_marks_and_does_not_set_them(self):
+        """
+        An incident responder reads events and cases and holds no permission
+        to mark: they see the mark, who set it and the counters, and every
+        action refuses them.
+        """
+        client = self.client_for(self.responder)
+        self.mark(self.own_event)
+        self.create_event("10.10.1.1")
+
+        for action in ("mark", "unmark"):
+            for network_admin in (True, False):
+                for url in (
+                    self.event_url(self.own_event, action, network_admin),
+                    self.event_url(self.own_event_2, action, network_admin),
+                    self.case_url(self.own_case, action, network_admin),
+                ):
+                    response = client.post(url)
+                    self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assert_solved(self.own_event)
+        self.assert_solved(self.own_event_2, False)
+
+        data = self.detail(client, self.own_event, network_admin=False)
+        self.assertIsNotNone(data["solved_date"])
+        self.assertEqual(data["solved_recurrences"], 1)
+        self.assertEqual(data["solved_by"], "netadmin")
+        case = client.get(reverse("case-detail", kwargs={"pk": self.own_case.pk})).data
+        self.assertEqual((case["events_solved"], case["events_total"]), (1, 2))
+        # The marks themselves are of the analysts
+        mark = self.own_event.solved_marks.get()
+        for response in (
+            client.get(reverse("solvedmark-list")),
+            client.get(reverse("solvedmark-detail", kwargs={"pk": mark.pk})),
+            client.delete(reverse("solvedmark-detail", kwargs={"pk": mark.pk})),
+            self.post_mark(self.own_event_2, client),
+        ):
+            self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assert_solved(self.own_event)
+        self.assert_solved(self.own_event_2, False)
+
+    # The network admin API is used as a network admin, whatever else the
+    # user may do: an analyst who is a contact of a network reaches there the
+    # events of their networks, and the rest through the API of the analysts
+
+    def test_analyst_marks_only_the_events_of_their_networks_as_network_admin(self):
+        response = self.dual_client.post(self.event_url(self.own_event))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assert_solved(self.own_event)
+        mark = self.own_event.solved_marks.get()
+        self.assertEqual((mark.user, mark.contact), (self.dual, self.contact))
+
+        for action in ("mark", "unmark"):
+            response = self.dual_client.post(self.event_url(self.other_event, action))
+            self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assert_solved(self.other_event, False)
+
+        # As an analyst, any event
+        response = self.dual_client.post(
+            self.event_url(self.other_event, network_admin=False)
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assert_solved(self.other_event)
+
+        # And the mark of another network is not taken away as a network admin
+        response = self.dual_client.post(self.event_url(self.other_event, "unmark"))
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assert_solved(self.other_event)
+
+    def test_analyst_marks_only_their_events_of_a_case_as_network_admin(self):
+        response = self.dual_client.post(self.case_url(self.shared_case))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            response.data, {"marked": 1, "already_solved": 0, "skipped": 1}
+        )
+        self.assert_solved(self.own_event_3)
+        self.assert_solved(self.other_event, False)
+        self.assertEqual(self.own_event_3.solved_marks.get().contact, self.contact)
+
+        self.mark(self.other_event, self.other_client)
+        response = self.dual_client.post(self.case_url(self.shared_case, "unmark"))
+
+        self.assertEqual(response.data, {"unmarked": 1, "not_solved": 0, "skipped": 1})
+        self.assert_solved(self.own_event_3, False)
+        self.assert_solved(self.other_event)
+
+        # As an analyst, every event of the case
+        response = self.dual_client.post(
+            self.case_url(self.shared_case, "unmark", network_admin=False)
+        )
+        self.assertEqual(response.data, {"unmarked": 1, "not_solved": 1, "skipped": 0})
+        self.assert_solved(self.other_event, False)
+
+    def test_analyst_is_counted_their_events_of_a_case_as_network_admin(self):
+        """
+        What the network admin API tells and what its action does go
+        together: the counters are of the events of their networks.
+        """
+        self.dual_client.post(self.case_url(self.shared_case))
+
+        def counts(basename):
+            data = self.dual_client.get(
+                reverse(f"{basename}-detail", kwargs={"pk": self.shared_case.pk})
+            ).data
+            return data["events_solved"], data["events_total"]
+
+        self.assertEqual(counts("networkadmincase"), (1, 1))
+        self.assertEqual(counts("case"), (1, 2))
+
+    def test_case_of_another_network_does_not_exist_as_network_admin(self):
+        """
+        Nor for an analyst: the network admin API holds the cases with an
+        event of the networks of the user. A plain analyst, a contact of no
+        network, finds nothing there.
+        """
+        for client in (self.dual_client, self.analyst_client):
+            for action in ("mark", "unmark"):
+                response = client.post(self.case_url(self.other_case, action))
+                self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        for action in ("mark", "unmark"):
+            self.assertEqual(
+                self.analyst_client.post(
+                    self.case_url(self.own_case, action)
+                ).status_code,
+                status.HTTP_404_NOT_FOUND,
+            )
+            self.assertEqual(
+                self.analyst_client.post(
+                    self.event_url(self.own_event, action)
+                ).status_code,
+                status.HTTP_403_FORBIDDEN,
+            )
+        self.assert_solved(self.other_event_2, False)
+        self.assert_solved(self.own_event, False)
+
+        # Through the API of the analysts the case is there
+        response = self.dual_client.post(
+            self.case_url(self.other_case, network_admin=False)
+        )
+        self.assertEqual(
+            response.data, {"marked": 1, "already_solved": 0, "skipped": 0}
+        )
 
     # Merged events: the mark is of the event that stands for them
 
