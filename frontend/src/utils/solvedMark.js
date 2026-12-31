@@ -54,8 +54,12 @@ const caseSolvedAction = (caseItem) => {
  * is not in the answer, so what the row showed of them is kept.
  */
 const caseSolvedCounters = (caseItem, answer) => {
-  const { marked, already_solved = 0, unmarked = 0, not_solved = 0, skipped = 0 } = answer || {};
-  const marking = marked !== undefined;
+  const { marked, already_solved = 0, unmarked, not_solved = 0, skipped = 0 } = answer || {};
+  const marking = Number.isInteger(marked);
+  if (!marking && !Number.isInteger(unmarked)) {
+    // Not the answer of the action: the row stays as it was
+    return { events_solved: caseItem?.events_solved, events_total: caseItem?.events_total };
+  }
   const reached = marking ? marked + already_solved : unmarked + not_solved;
   const solved = marking ? reached : 0;
   if (isNetworkAdminUrl(caseItem?.url) || !skipped) {

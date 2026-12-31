@@ -540,6 +540,7 @@ class EventSolvedMarkTestCase(APITestCase):
         not that the case does not exist.
         """
         child = self.create_event("10.10.1.1")
+        self.assertEqual(child.parent, self.own_event)
         Event.objects.filter(pk=child.pk).update(case=self.other_case)
         listed = self.client.get(reverse("networkadmincase-list")).data["results"]
         self.assertIn(str(self.other_case.uuid), {c["uuid"] for c in listed})
@@ -584,7 +585,8 @@ class EventSolvedMarkTestCase(APITestCase):
         What the network admin API tells and what its action does go
         together: the counters are of the events of their networks.
         """
-        self.dual_client.post(self.case_url(self.shared_case))
+        response = self.dual_client.post(self.case_url(self.shared_case))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
 
         def counts(basename):
             data = self.dual_client.get(

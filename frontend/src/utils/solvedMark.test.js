@@ -92,6 +92,23 @@ describe("caseSolvedCounters", () => {
     });
   });
 
+  it("leaves the row as it was without the answer of the action", () => {
+    for (const answer of [undefined, null, "", "<html>", {}, { detail: "ok" }]) {
+      expect(caseSolvedCounters(analystCase(1, 2), answer)).toEqual({ events_solved: 1, events_total: 2 });
+    }
+  });
+
+  it("tells a case that was left without events to mark", () => {
+    expect(caseSolvedCounters(networkAdminCase(1, 2), { marked: 0, already_solved: 0, skipped: 2 })).toEqual({
+      events_solved: 0,
+      events_total: 0
+    });
+    expect(caseSolvedCounters(analystCase(1, 2), { unmarked: 0, not_solved: 0, skipped: 0 })).toEqual({
+      events_solved: 0,
+      events_total: 0
+    });
+  });
+
   it("does not count to a network admin the events of other networks that were left out", () => {
     expect(caseSolvedCounters(networkAdminCase(0, 2), { marked: 2, already_solved: 0, skipped: 3 })).toEqual({
       events_solved: 2,
