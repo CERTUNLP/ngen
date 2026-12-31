@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Badge, Button, ButtonGroup, Card, Col, Form, Modal, Row } from "react-bootstrap";
 import { useTranslation } from "react-i18next";
-import { getEmailMessages, sendQueuedEmail, resendEmail, sendAllPending, getEmailQueueStats, discardEmail, retryEmail, cancelEmail } from "api/services/emailqueue";
+import { getEmailMessages, sendQueuedEmail, resendEmail, sendAllPending, getEmailQueueStats, retryEmail, cancelEmail } from "api/services/emailqueue";
 import { patchSetting } from "api/services/setting";
 import { COMPONENT_URL } from "config/constant";
 import TableEmailQueue from "./TableEmailQueue";
@@ -73,18 +73,6 @@ const EmailQueue = () => {
 
   const handleResend = (msg) => {
     setConfirmModal({ show: true, message: msg, type: "resend" });
-  };
-
-  const handleDiscard = async (msg) => {
-    setSendingId(msg.id);
-    try {
-      await discardEmail(msg.id);
-      refreshAll();
-    } catch {
-      // errors handled by service
-    } finally {
-      setSendingId(null);
-    }
   };
 
   const handleRetry = async (msg) => {
@@ -264,7 +252,6 @@ const EmailQueue = () => {
                 onResend={handleResend}
                 onRetry={handleRetry}
                 onCancel={handleCancel}
-                onDiscard={handleDiscard}
                 onShowDetail={handleShowDetail}
               />
             </Card.Body>

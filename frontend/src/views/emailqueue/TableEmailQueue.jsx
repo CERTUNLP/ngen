@@ -79,7 +79,6 @@ const TableEmailQueue = ({
   onResend,
   onRetry,
   onCancel,
-  onDiscard,
   onShowDetail,
 }) => {
   const { t } = useTranslation();
@@ -171,29 +170,18 @@ const TableEmailQueue = ({
                 <td>{retryColumn(msg, t, onRetry, sendingId)}</td>
                 <td className="text-nowrap">
                   <CrudButton type="read" name="" text={t("w.view")} onClick={() => onShowDetail(msg)} />
-                  {msg.status === "pending" && (
-                    <>
-                      {!msg.is_inbound && (
-                        <CrudButton
-                          type="check"
-                          name=""
-                          text={t("ngen.email_queue.send_now")}
-                          onClick={() => onSendNow(msg)}
-                          disabled={sendingId === msg.id}
-                          permissions="send_emailmessage"
-                        />
-                      )}
-                      <CrudButton
-                        type="delete"
-                        name=""
-                        text={t("ngen.email_queue.discard")}
-                        onClick={() => onDiscard(msg)}
-                        disabled={sendingId === msg.id}
-                        permissions="discard_emailmessage"
-                      />
-                    </>
+                  {msg.status === "pending" && !msg.is_inbound && (
+                    <CrudButton
+                      type="check"
+                      name=""
+                      text={t("ngen.email_queue.send_now")}
+                      onClick={() => onSendNow(msg)}
+                      disabled={sendingId === msg.id}
+                      permissions="send_emailmessage"
+                    />
                   )}
-                  {(msg.status === "sending" || msg.status === "retrying") && (
+                  {/* one way to take a message off the queue, waiting or on its way */}
+                  {(msg.status === "pending" || msg.status === "sending" || msg.status === "retrying") && (
                     <CrudButton
                       type="delete"
                       name=""

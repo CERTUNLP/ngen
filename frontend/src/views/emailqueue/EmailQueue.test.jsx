@@ -9,8 +9,8 @@ import TableEmailQueue from "./TableEmailQueue";
 /**
  * The queue shows each control to whoever holds the permission of its action,
  * the same one the api asks for: sending, resending and retrying go with
- * send_emailmessage, discarding with discard_emailmessage and cancelling with
- * cancel_emailmessage. Editing a message (change_emailmessage) shows none.
+ * send_emailmessage, and cancelling, a message that waits or one on its way,
+ * with cancel_emailmessage. Editing a message (change_emailmessage) shows none.
  */
 
 let user;
@@ -34,7 +34,6 @@ vi.mock("api/services/emailqueue", () => ({
   sendQueuedEmail: vi.fn(),
   resendEmail: vi.fn(),
   sendAllPending: vi.fn(),
-  discardEmail: vi.fn(),
   retryEmail: vi.fn(),
   cancelEmail: vi.fn()
 }));
@@ -57,15 +56,14 @@ const MESSAGES = ["pending", "sending", "retrying", "sent", "cancelled", "failed
 );
 
 // how many buttons of each action the messages above give: resend for the
-// sent and the cancelled one, cancel for the two on their way, and retry for
-// the failed one that was not retried yet. The received ones give none that
-// sends; the pending one can still be discarded
+// sent and the cancelled one, retry for the failed one that was not retried
+// yet, and cancel for the pending one and the two on their way. The received
+// ones give none that sends; the pending one can still be cancelled
 const CONTROLS = {
   send_now: 1,
   resend: 2,
   retry: 1,
-  discard: 2,
-  cancel: 2
+  cancel: 4
 };
 
 const countControls = () =>
@@ -89,7 +87,6 @@ const renderTable = (permissions, is_superuser = false) => {
         onResend={noop}
         onRetry={noop}
         onCancel={noop}
-        onDiscard={noop}
         onShowDetail={noop}
       />
     </MemoryRouter>
@@ -115,28 +112,29 @@ beforeEach(() => {
 
 describe("row controls of the email queue", () => {
   it("shows none to who only reads the queue", () => {
-    expect(renderTable(["view_emailmessage"])).toEqual({ send_now: 0, resend: 0, retry: 0, discard: 0, cancel: 0 });
+    expect(renderTable(["view_emailmessage"])).toEqual({ send_now: 0, resend: 0, retry: 0, cancel: 0 });
   });
 
   it("shows none to who may queue, edit and delete messages", () => {
     const permissions = ["view_emailmessage", "add_emailmessage", "change_emailmessage", "delete_emailmessage"];
-    expect(renderTable(permissions)).toEqual({ send_now: 0, resend: 0, retry: 0, discard: 0, cancel: 0 });
+    expect(renderTable(permissions)).toEqual({ send_now: 0, resend: 0, retry: 0, cancel: 0 });
   });
 
   it("shows sending, resending and retrying with send_emailmessage", () => {
-    expect(renderTable(["view_emailmessage", "send_emailmessage"])).toEqual({ ...CONTROLS, discard: 0, cancel: 0 });
+    expect(renderTable(["view_emailmessage", "send_emailmessage"])).toEqual({ ...CONTROLS, cancel: 0 });
   });
 
-  it("shows discarding with discard_emailmessage only", () => {
-    expect(renderTable(["view_emailmessage", "discard_emailmessage"])).toEqual({ send_now: 0, resend: 0, retry: 0, discard: 2, cancel: 0 });
+  it("shows cancelling, for a message that waits or is on its way, with cancel_emailmessage only", () => {
+    expect(renderTable(["view_emailmessage", "cancel_emailmessage"])).toEqual({ send_now: 0, resend: 0, retry: 0, cancel: 4 });
   });
 
-  it("shows cancelling with cancel_emailmessage only", () => {
-    expect(renderTable(["view_emailmessage", "cancel_emailmessage"])).toEqual({ send_now: 0, resend: 0, retry: 0, discard: 0, cancel: 2 });
+  it("shows no discard control to anybody: it is the same as cancelling", () => {
+    renderTable([], true);
+    expect(screen.queryAllByRole("button", { name: /discard/ }).length).toBe(0);
   });
 
-  it("shows every control to who holds the three and to a superuser", () => {
-    expect(renderTable(["send_emailmessage", "discard_emailmessage", "cancel_emailmessage"])).toEqual(CONTROLS);
+  it("shows every control to who holds the two and to a superuser", () => {
+    expect(renderTable(["send_emailmessage", "cancel_emailmessage"])).toEqual(CONTROLS);
     cleanup();
     expect(renderTable([], true)).toEqual(CONTROLS);
   });

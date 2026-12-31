@@ -59,19 +59,6 @@ const getEmailQueueStats = async () => {
   }
 };
 
-const discardEmail = async (id) => {
-  try {
-    const response = await apiInstance.post(`${COMPONENT_URL.emailmessage}${id}/discard/`, {
-      reason: "cancelado por usuario",
-    });
-    return response.data;
-  } catch (error) {
-    const message = error?.response?.data?.error || "Failed to discard email";
-    setAlert(message, "error");
-    throw error;
-  }
-};
-
 const retryEmail = async (id) => {
   try {
     const response = await apiInstance.post(`${COMPONENT_URL.emailmessage}${id}/retry/`);
@@ -116,4 +103,4 @@ const getEmailFailmsg = async (id) => {
   }
 };
 
-export { getEmailMessages, sendQueuedEmail, resendEmail, sendAllPending, getEmailQueueStats, discardEmail, retryEmail, cancelEmail, getEmailBody, getEmailFailmsg };
+export { getEmailMessages, sendQueuedEmail, resendEmail, sendAllPending, getEmailQueueStats, retryEmail, cancelEmail, getEmailBody, getEmailFailmsg };

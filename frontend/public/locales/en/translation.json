@@ -336,7 +336,6 @@
   "ngen.email_queue.retry": "Retry",
   "ngen.email_queue.retried": "Retried",
   "ngen.email_queue.already_retried": "This email was already retried",
-  "ngen.email_queue.discard": "Discard",
   "ngen.email_queue.confirm_send": "Are you sure you want to send this email now?",
   "ngen.email_queue.confirm_resend": "Are you sure you want to create a copy and send it again?",
   "ngen.email_queue.sending": "Sending...",
