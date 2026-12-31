@@ -199,6 +199,19 @@ class TestCancelEndpoint(APITestCaseWithLogin):
 
     @use_test_email_env()
     @CELERY_EAGER
+    def test_cancel_bounds_and_cleans_the_reason(self):
+        msg = _make_email(status="pending")
+        response = self.client.post(
+            f"{self.url_list}{msg.id}/cancel/",
+            {"reason": "a\x00b" + "x" * 3000},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        msg.refresh_from_db()
+        self.assertEqual(msg.last_error, "ab" + "x" * 1998)
+
+    @use_test_email_env()
+    @CELERY_EAGER
     def test_cancel_ignores_a_reason_that_is_not_text(self):
         for body in ({"reason": ["spam"]}, {"reason": 5}, {"reason": "  "}, ["spam"]):
             with self.subTest(body=body):

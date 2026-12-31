@@ -200,28 +200,34 @@ class EmailMessageViewSet(viewsets.ReadOnlyModelViewSet):
     def cancel(self, request, pk=None):
         """
         Takes a message off the queue, whether it is still waiting to be sent
-        or already on its way: it ends up cancelled either way, and the worker
-        skips a cancelled message.
+        or already on its way. The worker skips a cancelled message when it
+        picks it up; one it is already handing to the mail server cannot be
+        called back, and ends as sent or failed, as it really went.
         """
         email_message = self.get_object()
-        if email_message.status not in (
-            models.EmailMessage.Status.PENDING,
-            models.EmailMessage.Status.SENDING,
-            models.EmailMessage.Status.RETRYING,
-        ):
+        changes = {"status": models.EmailMessage.Status.CANCELLED}
+        # why it was cancelled, when the client says so: kept where the queue
+        # shows the last thing that happened to a message
+        reason = request.data.get("reason") if isinstance(request.data, dict) else None
+        if isinstance(reason, str):
+            reason = reason.replace("\x00", "").strip()[:2000]
+            if reason:
+                changes["last_error"] = reason
+        # in one statement, on the status it has now: a message the worker
+        # has just finished with is not written over
+        cancelled = models.EmailMessage.objects.filter(
+            pk=email_message.pk,
+            status__in=(
+                models.EmailMessage.Status.PENDING,
+                models.EmailMessage.Status.SENDING,
+                models.EmailMessage.Status.RETRYING,
+            ),
+        ).update(**changes)
+        if not cancelled:
             return Response(
                 {"error": "Only pending or dispatched emails can be cancelled"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        email_message.status = models.EmailMessage.Status.CANCELLED
-        updated = ["status"]
-        # why it was cancelled, when the client says so: kept where the queue
-        # shows the last thing that happened to a message
-        reason = request.data.get("reason") if isinstance(request.data, dict) else None
-        if isinstance(reason, str) and reason.strip():
-            email_message.last_error = reason.strip()[:2000]
-            updated.append("last_error")
-        email_message.save(update_fields=updated)
         logger.info(
             "EmailQueue.cancel: id=%s cancelled by user=%s",
             email_message.id,
