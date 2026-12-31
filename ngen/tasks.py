@@ -651,6 +651,15 @@ def async_send_email(self, email_message_id: int):
         )
         return {"status": "skipped", "message": f"Email {email_message_id} was {email_message.status}"}
 
+    # The views refuse to send a received message; this is the last door, for
+    # one that was dispatched before it was marked as received
+    if email_message.is_inbound:
+        logger.warning(
+            "async_send_email: id=%s was received, not sent by ngen, skipping",
+            email_message_id,
+        )
+        return {"status": "skipped", "message": f"Email {email_message_id} was received"}
+
     mail_conf = {
         "host": config.EMAIL_HOST,
         "port": config.EMAIL_PORT or 587,
