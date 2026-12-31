@@ -1,8 +1,8 @@
 import React from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { getEmailMessages, getEmailQueueStats } from "api/services/emailqueue";
+import { cancelEmail, getEmailMessages, getEmailQueueStats } from "api/services/emailqueue";
 import EmailQueue from "./EmailQueue";
 import TableEmailQueue from "./TableEmailQueue";
 
@@ -162,6 +162,16 @@ describe("header controls of the email queue", () => {
     await renderQueue(["view_emailmessage", "send_emailmessage"]);
     expect(sendAll()).not.toBeNull();
     expect(screen.getByRole("checkbox").disabled).toBe(true);
+  });
+
+  it("cancels the pending message its cancel button belongs to", async () => {
+    cancelEmail.mockResolvedValue({ status: "cancelled" });
+    await renderQueue(["view_emailmessage", "cancel_emailmessage"]);
+    const buttons = await screen.findAllByRole("button", { name: /ngen\.email_queue\.cancel$/ });
+    // the first row is the pending message
+    fireEvent.click(buttons[0]);
+    await waitFor(() => expect(cancelEmail).toHaveBeenCalledWith(MESSAGES[0].id));
+    expect(MESSAGES[0].status).toBe("pending");
   });
 
   it("lets who may change the settings switch auto-send", async () => {
