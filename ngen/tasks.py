@@ -652,7 +652,8 @@ def async_send_email(self, email_message_id: int):
         return {"status": "skipped", "message": f"Email {email_message_id} was {email_message.status}"}
 
     # The views refuse to send a received message; this is the last door, for
-    # one that was dispatched before it was marked as received
+    # one that was dispatched before it was marked as received. It is left as
+    # it is: cancelling it takes it off the queue
     if email_message.is_inbound:
         logger.warning(
             "async_send_email: id=%s was received, not sent by ngen, skipping",

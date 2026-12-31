@@ -1,6 +1,6 @@
 # Follows 0047. Apart from it so that the table is not locked by the new
 # column for as long as the rows take to be read, and not in one transaction:
-# marking is safe to run again from where it stopped.
+# it reads everything before it marks anything, and is safe to run again.
 
 from django.db import migrations
 
@@ -30,7 +30,10 @@ def addresses(senders):
     for sender in senders:
         if not isinstance(sender, dict) or not isinstance(sender.get("email"), str):
             return None
-        found.add(sender["email"].strip().lower())
+        email = sender["email"].strip().lower()
+        if not email:
+            return None
+        found.add(email)
     return found
 
 
@@ -48,16 +51,18 @@ def mark_received_messages(apps, schema_editor):
     - it is not in the sent status: a received message was always stored as
       sent, so a pending, cancelled or failed one is ngen's own, whatever
       address it went out from;
-    - its senders are not a list of {name, email};
-    - no stored message has the configured address among its senders: the
-      address is then not the one this installation has been sending from
-      (not configured, changed, or written in another form), and marking by
-      it would mark everything.
+    - its senders are not a list of {name, email} with an address in each.
+      A message with no sender at all is marked: ngen never wrote one, and
+      the record it keeps of a message it could not read has none;
+    - no stored sent message has the configured address among its senders:
+      the address is then not the one this installation has been sending
+      from (not configured, changed, or written in another form), and
+      marking by it would mark everything.
 
     What this cannot tell, and leaves as sent: a reply somebody wrote by hand
     from the address of ngen. And what it gets wrong: a message ngen sent
     from an address it no longer uses, already delivered, is marked as
-    received when the current address is also among the stored messages.
+    received when the current address is also among the sent messages.
     """
     EmailMessage = apps.get_model("ngen", "EmailMessage")
     # no ordering: the default one would sort the whole table for nothing
