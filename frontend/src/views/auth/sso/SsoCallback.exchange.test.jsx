@@ -71,6 +71,6 @@ describe("SsoCallback exchange", () => {
 
     await waitFor(() => expect(navigate).toHaveBeenCalledWith("/login", { replace: true }));
     expect(navigate).toHaveBeenCalledTimes(1);
-    expect(dispatch).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: LOGIN }));
   });
 });

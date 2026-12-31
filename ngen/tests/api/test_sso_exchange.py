@@ -8,7 +8,7 @@ from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APIClient, APITestCase
 
-from ngen.views.sso import SSO_EXCHANGE_TIMEOUT
+from ngen.views.sso import SSO_EXCHANGE_TIMEOUT, _exchange_cookie
 
 
 @override_settings(
@@ -79,16 +79,16 @@ class TestSsoExchange(APITestCase):
         # Nothing else: what ties the code to the browser stays in the cookie
         self.assertEqual(set(response.json()), {"access_token", "user_data"})
         self.assertEqual(response.json()["user_data"]["email"], "ngen@ngen.com")
-        cookie = response.cookies["sso_exchange"]
+        cookie = response.cookies[_exchange_cookie(code)]
         self.assertEqual(cookie.value, "")
         # A cookie is only removed by naming the path it was written with
         self.assertEqual(cookie["path"], self.url_exchange)
 
     @override_settings(DEBUG=False)
-    def test_the_cookie_only_travels_to_the_exchange(self):
+    def test_the_cookie_is_written_for_the_exchange_and_nothing_else(self):
         response, code = self.finish_login()
 
-        cookie = response.cookies["sso_exchange"]
+        cookie = response.cookies[_exchange_cookie(code)]
         self.assertTrue(cookie["httponly"])
         self.assertTrue(cookie["secure"])
         self.assertEqual(cookie["samesite"], "Lax")
@@ -107,17 +107,24 @@ class TestSsoExchange(APITestCase):
         self.assertRefused(self.exchange(code, client=APIClient()))
 
     def test_a_browser_with_a_login_of_its_own_is_refused_too(self):
+        """
+        Also when it presents what it was given for its own code as if it were
+        for this one
+        """
         other = APIClient()
-        self.finish_login(client=other)
+        response, own_code = self.finish_login(client=other)
         _, code = self.finish_login()
+        other.cookies[_exchange_cookie(code)] = response.cookies[
+            _exchange_cookie(own_code)
+        ].value
 
         self.assertRefused(self.exchange(code, client=other))
 
-    def test_a_cookie_that_is_empty_or_not_ascii_is_refused(self):
-        for value in ("", "\u00f1and\u00fa"):
+    def test_a_cookie_with_another_value_is_refused(self):
+        for value in ("", "made-up", "\u00f1and\u00fa"):
             with self.subTest(value=value):
                 _, code = self.finish_login()
-                self.client.cookies["sso_exchange"] = value
+                self.client.cookies[_exchange_cookie(code)] = value
 
                 self.assertRefused(self.exchange(code))
 
@@ -127,28 +134,49 @@ class TestSsoExchange(APITestCase):
 
         self.assertRefused(self.exchange(code))
 
+    def test_two_tabs_that_finish_together_both_get_their_session(self):
+        _, first = self.finish_login()
+        _, second = self.finish_login()
+
+        self.assertEqual(self.exchange(first).status_code, status.HTTP_200_OK)
+        self.assertEqual(self.exchange(second).status_code, status.HTTP_200_OK)
+
     def test_a_code_works_once(self):
         response, code = self.finish_login()
         self.assertEqual(self.exchange(code).status_code, status.HTTP_200_OK)
 
         # The browser was told to drop the cookie, so it goes back by hand: what
         # is checked here is the code, not the cookie
-        self.client.cookies["sso_exchange"] = response.cookies["sso_exchange"].value
+        cookie = _exchange_cookie(code)
+        self.client.cookies[cookie] = response.cookies[cookie].value
 
         self.assertRefused(self.exchange(code))
 
     def test_two_requests_at_once_do_not_both_get_the_session(self):
         """
-        Both read the code before either deletes it, and only the one that
-        deletes it goes on
+        The second one arrives when the first already read the code and did not
+        delete it yet, and only the one that deletes it goes on
         """
         _, code = self.finish_login()
+        read = cache.get
+        answers = []
 
-        with patch("ngen.views.sso.cache.delete", return_value=False):
+        def read_and_let_the_other_in(key, *args, **kwargs):
+            value = read(key, *args, **kwargs)
+            if key == f"sso_exchange_{code}" and not answers:
+                answers.append(None)
+                answers[0] = self.exchange(code)
+            return value
+
+        with patch("ngen.views.sso.cache.get", side_effect=read_and_let_the_other_in):
             self.assertRefused(self.exchange(code))
 
+        self.assertEqual(answers[0].status_code, status.HTTP_200_OK)
+
     def test_a_code_expires(self):
-        clock = "django.core.cache.backends.locmem.time.time"
+        # The clock of the whole process, which is the one the cache of the suite
+        # looks at
+        clock = "time.time"
         now = time.time()
         for elapsed, expected in (
             (SSO_EXCHANGE_TIMEOUT - 5, status.HTTP_200_OK),
