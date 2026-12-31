@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 SSO_STATE_TIMEOUT = 600
 SSO_EXCHANGE_TIMEOUT = 60
 SSO_STATE_COOKIE = "sso_state"
+SSO_EXCHANGE_COOKIE = "sso_exchange"
 
 
 def _get_allowed_hosts():
@@ -323,9 +324,13 @@ class SsoCallbackView(APIView):
             }
 
             exchange_code = secrets.token_urlsafe(32)
+            exchange_browser = secrets.token_urlsafe(32)
             cache.set(
                 f"sso_exchange_{exchange_code}",
-                {"access_token": access_jwt, "user_data": user_data},
+                {
+                    "browser": exchange_browser,
+                    "session": {"access_token": access_jwt, "user_data": user_data},
+                },
                 timeout=SSO_EXCHANGE_TIMEOUT,
             )
 
@@ -349,6 +354,19 @@ class SsoCallbackView(APIView):
 
             response = set_refresh_cookie(
                 HttpResponseRedirect(redirect_url), str(refresh)
+            )
+            # The code travels in a url, so on its own it does not say who is
+            # presenting it: the browser that finished this login, which the
+            # state already checked is the one that started it, is the only one
+            # that gets the other half
+            response.set_cookie(
+                SSO_EXCHANGE_COOKIE,
+                exchange_browser,
+                max_age=SSO_EXCHANGE_TIMEOUT,
+                httponly=True,
+                secure=not settings.DEBUG,
+                samesite="Lax",
+                path=reverse("sso-exchange"),
             )
             response.delete_cookie(SSO_STATE_COOKIE, path=reverse("sso-callback"))
             return response
@@ -383,9 +401,21 @@ class SsoCallbackView(APIView):
 
 
 class SsoExchangeView(APIView):
+    """
+    Trades the code the callback left in the url for the session. The code is
+    good for one try, for SSO_EXCHANGE_TIMEOUT seconds, and only together with
+    the cookie the callback gave to the browser that did the login: otherwise a
+    link with somebody else's code would log whoever opens it into that account
+    """
+
     authentication_classes = []
     permission_classes = [permissions.AllowAny]
     throttle_scope = "sso"
+
+    def _refuse(self):
+        # The same answer whatever failed: which half was wrong is not something
+        # to tell whoever is asking
+        return JsonResponse({"error": "Invalid or expired exchange code"}, status=400)
 
     def post(self, request):
         if not settings.OIDC_ENABLED:
@@ -398,9 +428,24 @@ class SsoExchangeView(APIView):
         if not exchange_code:
             return JsonResponse({"error": "Missing exchange code"}, status=400)
 
-        data = cache.get(f"sso_exchange_{exchange_code}")
-        if not data:
-            return JsonResponse({"error": "Invalid or expired exchange code"}, status=400)
+        key = f"sso_exchange_{exchange_code}"
+        exchange = cache.get(key)
+        # Only one request gets to delete the key, so two that arrive together
+        # with the same code cannot both take the session. It is spent before
+        # looking at who asks: a code that reached another browser is not worth
+        # anything anymore
+        if exchange is None or not cache.delete(key):
+            return self._refuse()
 
-        cache.delete(f"sso_exchange_{exchange_code}")
-        return JsonResponse(data)
+        # As bytes: compare_digest refuses text that is not ascii, and the
+        # cookie is whatever the request says
+        browser = request.COOKIES.get(SSO_EXCHANGE_COOKIE, "")
+        if not browser or not secrets.compare_digest(
+            browser.encode(), exchange.get("browser", "").encode()
+        ):
+            logger.warning("SSO exchange from a browser that did not do the login")
+            return self._refuse()
+
+        response = JsonResponse(exchange["session"])
+        response.delete_cookie(SSO_EXCHANGE_COOKIE, path=reverse("sso-exchange"))
+        return response
