@@ -11,11 +11,6 @@
         "custompermissionsupport"
       ],
       [
-        "discard_emailmessage",
-        "ngen",
-        "custompermissionsupport"
-      ],
-      [
         "cancel_emailmessage",
         "ngen",
         "custompermissionsupport"

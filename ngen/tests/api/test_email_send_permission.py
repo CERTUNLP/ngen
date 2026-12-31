@@ -1,7 +1,7 @@
 """
 The email queue asks for one permission per thing done to a message: putting
-mail on the wire, resending and retrying ask for send_emailmessage, discarding
-a pending message for discard_emailmessage and cancelling one on its way for
+mail on the wire, resending and retrying ask for send_emailmessage, and taking
+a message off the queue, whether it waits or is on its way, for
 cancel_emailmessage. Queueing (add) or editing (change) a message opens none
 of them.
 
@@ -30,6 +30,7 @@ from ngen.mailer.email_client import EmailClient
 from ngen.mailer.email_handler import EmailHandler
 from ngen.models import EmailMessage, User
 from ngen.permissions import ActionPermission
+from ngen.tasks import async_send_email
 
 FIXTURES = ["tests/priority.json", "tests/user.json"]
 
@@ -44,7 +45,7 @@ MODEL_PERMISSIONS = {
     "change_emailmessage",
     "delete_emailmessage",
 }
-QUEUE_PERMISSIONS = {"send_emailmessage", "discard_emailmessage", "cancel_emailmessage"}
+QUEUE_PERMISSIONS = {"send_emailmessage", "cancel_emailmessage"}
 EVERY_PERMISSION = MODEL_PERMISSIONS | QUEUE_PERMISSIONS
 
 NEW_MESSAGE = {
@@ -65,7 +66,6 @@ ACTIONS = {
         {"add_emailmessage", "send_emailmessage"},
         200,
     ),
-    "discard": ("pending", "{pk}/discard/", {"discard_emailmessage"}, 200),
     "cancel": ("sending", "{pk}/cancel/", {"cancel_emailmessage"}, 200),
 }
 
@@ -369,22 +369,80 @@ class TestEmailActionsPermissions(APITestCase):
         sent.refresh_from_db()
         self.assertEqual(sent.status, "sent")
 
-    def test_discarding_and_cancelling_take_the_message_off_the_queue(self):
-        pending = make_email()
-        sending = make_email(status="sending", message_id="<s@ngen.test>")
-        client = client_for(
-            user_with("remover", "discard_emailmessage", "cancel_emailmessage")
+    def test_cancelling_takes_a_message_off_the_queue_waiting_or_on_its_way(self):
+        client = client_for(user_with("remover", "cancel_emailmessage"))
+        answers = {
+            "pending": 200,
+            "sending": 200,
+            "retrying": 200,
+            "sent": 400,
+            "failed": 400,
+            "cancelled": 400,
+        }
+        for status, answer in answers.items():
+            message = make_email(status=status)
+            with self.subTest(status=status):
+                response = client.post(f"/api/emailmessage/{message.pk}/cancel/")
+                self.assertEqual(response.status_code, answer, response.data)
+                message.refresh_from_db()
+                self.assertEqual(
+                    message.status, "cancelled" if answer == 200 else status
+                )
+
+    def test_a_cancelled_message_is_not_sent_by_the_worker(self):
+        client = client_for(user_with("remover", "cancel_emailmessage"))
+        message = make_email(status="sending")
+        client.post(f"/api/emailmessage/{message.pk}/cancel/")
+        with patch("ngen.tasks.EmailBackend") as connection:
+            result = async_send_email.apply(args=[message.pk]).get()
+        self.assertEqual(result["status"], "skipped")
+        connection.assert_not_called()
+
+    def test_a_received_message_is_not_sent_by_the_worker_either(self):
+        # one dispatched before it was marked as received
+        message = make_received_email(status="sending")
+        with patch("ngen.tasks.EmailBackend") as connection:
+            result = async_send_email.apply(args=[message.pk]).get()
+        self.assertEqual(result["status"], "skipped")
+        connection.assert_not_called()
+        message.refresh_from_db()
+        self.assertEqual(message.status, "sending")
+
+    def test_there_is_no_discard_action_or_permission(self):
+        # it was the same as cancelling a pending message
+        client = client_for(user_with("every", *EVERY_PERMISSION))
+        message = make_email()
+        response = client.post(f"/api/emailmessage/{message.pk}/discard/")
+        self.assertEqual(response.status_code, 404)
+        message.refresh_from_db()
+        self.assertEqual(message.status, "pending")
+        self.assertFalse(
+            Permission.objects.filter(codename="discard_emailmessage").exists()
         )
-        self.assertEqual(
-            client.post(f"/api/emailmessage/{pending.pk}/discard/").status_code, 200
+
+    def test_head_asks_for_what_get_asks_for(self):
+        # it runs the same handler: unasked, it would tell whoever may not
+        # read the queue which messages exist and how big they are
+        message = make_email()
+        urls = (
+            "/api/emailmessage/",
+            f"/api/emailmessage/{message.pk}/",
+            "/api/emailmessage/stats/",
+            f"/api/emailmessage/{message.pk}/body/",
+            f"/api/emailmessage/{message.pk}/failmsg/",
+            "/api/emailmessage/999999/",
         )
-        self.assertEqual(
-            client.post(f"/api/emailmessage/{sending.pk}/cancel/").status_code, 200
-        )
-        pending.refresh_from_db()
-        sending.refresh_from_db()
-        self.assertEqual(pending.status, "cancelled")
-        self.assertEqual(sending.status, "cancelled")
+        nobody = client_for(user_with("nobody"))
+        worker = client_for(user_with("worker", *QUEUE_PERMISSIONS))
+        for url in urls:
+            with self.subTest(url=url):
+                self.assertEqual(nobody.head(url).status_code, 403)
+                self.assertEqual(worker.head(url).status_code, 403)
+        viewer = client_for(user_with("viewer", "view_emailmessage"))
+        for url in urls[:-1]:
+            with self.subTest(url=url):
+                self.assertEqual(viewer.head(url).status_code, 200)
+        self.assertEqual(viewer.head(urls[-1]).status_code, 404)
 
     def test_reading_the_queue_still_needs_the_view_permission_only(self):
         message = make_email()
@@ -463,6 +521,7 @@ class TestShippedGroupsOnTheQueue(APITestCase):
             ):
                 with self.subTest(group=group.name, url=url):
                     self.assertEqual(client.get(url).status_code, answer)
+                    self.assertEqual(client.head(url).status_code, answer)
 
     def test_no_group_writes_a_message_through_the_resource(self):
         for group in Group.objects.all():
@@ -496,7 +555,7 @@ class TestShippedGroupsOnTheQueue(APITestCase):
 class TestQueuePermissionsMigrations(TestCase):
     """
     Until the split, add_emailmessage was what let a group or a user send,
-    discard and cancel: 0042 and 0045 grant the new permissions to whoever
+    discard and cancel: 0042 and 0045 grant the two new permissions to whoever
     holds it. 0046 then leaves the shipped groups other than Administrator
     with nothing on email messages, and the groups made by hand and the
     permissions a user holds directly as they are.
@@ -508,7 +567,7 @@ class TestQueuePermissionsMigrations(TestCase):
     def migrate():
         send = import_module("ngen.migrations.0042_send_emailmessage_permission")
         send.grant_send_to_queuers(apps, None)
-        rest = import_module("ngen.migrations.0045_email_discard_cancel_permissions")
+        rest = import_module("ngen.migrations.0045_email_cancel_permission")
         rest.grant_to_queuers(apps, None)
         panel = import_module("ngen.migrations.0046_email_panel_administrator_only")
         panel.keep_the_email_panel_for_administrators(apps, None)
@@ -565,7 +624,7 @@ class TestQueuePermissionsMigrations(TestCase):
 
     def test_the_shipped_groups_of_an_installation_from_before_the_split(self):
         for name, codenames in BEFORE_THE_SPLIT.items():
-            self.group_with(name, "view_case", *codenames)
+            self.group_with(name, "view_case", "view_dashboard", *codenames)
         self.migrate()
         for name in BEFORE_THE_SPLIT:
             group = Group.objects.get(name=name)
@@ -574,8 +633,11 @@ class TestQueuePermissionsMigrations(TestCase):
                     self.message_permissions(group),
                     EVERY_PERMISSION if name in QUEUE_GROUPS else set(),
                 )
-                # nothing else of the group is touched
-                self.assertTrue(group.permissions.filter(codename="view_case").exists())
+                # nothing else of the group is touched, of a model or custom
+                kept = group.permissions.filter(
+                    codename__in=("view_case", "view_dashboard")
+                )
+                self.assertEqual(kept.count(), 2)
 
     def test_a_group_made_by_hand_keeps_what_it_holds_on_messages(self):
         # even with the very permissions a shipped group loses
@@ -620,10 +682,12 @@ class TestQueuePermissionsMigrations(TestCase):
     def test_migrating_twice_grants_nothing_twice(self):
         group = self.group_with("queuer", "add_emailmessage")
         user = user_with("own_queuer", "add_emailmessage")
-        shipped = self.group_with("Analist", "view_case", *MODEL_PERMISSIONS)
+        shipped = self.group_with(
+            "Analist", "view_case", "view_dashboard", *MODEL_PERMISSIONS
+        )
         self.migrate()
         self.migrate()
-        self.assertEqual(shipped.permissions.count(), 1)
+        self.assertEqual(shipped.permissions.count(), 2)
         self.assertEqual(self.message_permissions(shipped), set())
         self.assertEqual(group.permissions.count(), 1 + len(QUEUE_PERMISSIONS))
         self.assertEqual(user.user_permissions.count(), 1 + len(QUEUE_PERMISSIONS))
@@ -633,49 +697,104 @@ class TestQueuePermissionsMigrations(TestCase):
 
 class TestReceivedMessagesMigration(TestCase):
     """
-    0048 tells the messages already stored apart by their senders: the ones
-    without the address of ngen among them were received.
+    0048 tells the messages already stored apart by their senders, and marks
+    one as received only when that can be told for sure.
     """
 
     fixtures = FIXTURES
+
+    VICTIM = [{"name": "Victim", "email": "victim@other.test"}]
+    OWN = [{"name": "ngen", "email": OWN_ADDRESS}]
 
     @staticmethod
     def migrate():
         migration = import_module("ngen.migrations.0048_mark_received_email_messages")
         migration.mark_received_messages(apps, None)
 
-    def stored(self, senders):
+    def stored(self, senders, status="sent"):
         # as every message was before the field existed
-        return make_email(senders=senders, status="sent", is_inbound=False)
+        return make_email(senders=senders, status=status, is_inbound=False)
 
     def is_inbound(self, message):
         message.refresh_from_db()
         return message.is_inbound
 
     @override_config(EMAIL_SENDER=OWN_ADDRESS)
-    def test_the_messages_ngen_did_not_send_are_marked(self):
-        own = self.stored([{"name": "ngen", "email": OWN_ADDRESS}])
+    def test_the_sent_messages_ngen_did_not_send_are_marked(self):
+        own = self.stored(self.OWN)
         shouting = self.stored([{"name": "ngen", "email": " NGEN@ngen.test "}])
-        received = self.stored([{"name": "Victim", "email": "victim@other.test"}])
-        odd = [self.stored(senders) for senders in ([], [{}], ["ngen@ngen.test"])]
+        received = self.stored(self.VICTIM)
+        unreadable = self.stored([])  # the record kept for one that was not read
         modified = received.modified
         self.migrate()
         self.assertFalse(self.is_inbound(own))
         self.assertFalse(self.is_inbound(shouting))
         self.assertTrue(self.is_inbound(received))
-        for message in odd:
-            self.assertTrue(self.is_inbound(message))
+        self.assertTrue(self.is_inbound(unreadable))
         # marking it is not editing it
         self.assertEqual(received.modified, modified)
+
+    @override_config(EMAIL_SENDER=" NGEN@ngen.test ")
+    def test_the_configured_address_is_read_whatever_its_case(self):
+        own, received = self.stored(self.OWN), self.stored(self.VICTIM)
+        self.migrate()
+        self.assertFalse(self.is_inbound(own))
+        self.assertTrue(self.is_inbound(received))
+
+    @override_config(EMAIL_SENDER=OWN_ADDRESS)
+    def test_only_a_message_stored_as_sent_can_have_been_received(self):
+        # one of ngen's own from an address it no longer uses, still to be
+        # sent, retried or resent, stays so
+        self.stored(self.OWN)
+        old = [{"name": "ngen", "email": "old@ngen.test"}]
+        waiting = [
+            self.stored(old, status=status)
+            for status in ("pending", "sending", "retrying", "failed", "cancelled")
+        ]
+        self.migrate()
+        for message in waiting:
+            with self.subTest(status=message.status):
+                self.assertFalse(self.is_inbound(message))
+
+    @override_config(EMAIL_SENDER=OWN_ADDRESS)
+    def test_senders_in_another_shape_are_left_alone(self):
+        self.stored(self.OWN)
+        odd = [
+            self.stored(senders)
+            for senders in (5, True, "victim@other.test", {"email": "v@other.test"})
+        ]
+        odd += [
+            self.stored(senders)
+            for senders in ([{}], ["victim@other.test"], [{"email": None}])
+        ]
+        received = self.stored(self.VICTIM)
+        self.migrate()
+        for message in odd:
+            with self.subTest(senders=message.senders):
+                self.assertFalse(self.is_inbound(message))
+        self.assertTrue(self.is_inbound(received))
+
+    def test_an_address_no_stored_message_went_out_from_marks_nothing(self):
+        # the one of the example configuration, one that was changed, or one
+        # written as "Name <address>": marking by it would mark everything
+        for address in (
+            "ngen@ngen.yourdomain.com",
+            f"ngen <{OWN_ADDRESS}>",
+        ):
+            with self.subTest(address=address), override_config(EMAIL_SENDER=address):
+                own, received = self.stored(self.OWN), self.stored(self.VICTIM)
+                self.migrate()
+                self.assertFalse(self.is_inbound(own))
+                self.assertFalse(self.is_inbound(received))
 
     def test_without_an_address_nothing_is_marked(self):
         for unset in ("", "  "):
             with self.subTest(unset=unset), override_config(EMAIL_SENDER=unset):
-                received = self.stored([{"name": "V", "email": "victim@other.test"}])
+                received = self.stored(self.VICTIM)
                 self.migrate()
                 self.assertFalse(self.is_inbound(received))
 
-    def test_an_address_that_is_not_configured_reads_as_none(self):
+    def test_an_address_that_is_not_configured_reads_as_empty(self):
         migration = import_module("ngen.migrations.0048_mark_received_email_messages")
         for unset in (None, "", "  "):
             with self.subTest(unset=unset), patch(
@@ -690,22 +809,39 @@ class TestReceivedMessagesMigration(TestCase):
             def EMAIL_SENDER(self):
                 raise ConnectionError("down")
 
-        received = self.stored([{"name": "V", "email": "victim@other.test"}])
+        received = self.stored(self.VICTIM)
         with patch("constance.config", Down()), self.assertRaises(ConnectionError):
             self.migrate()
         self.assertFalse(self.is_inbound(received))
 
+    def test_with_nothing_sent_the_settings_store_is_not_asked(self):
+        # a new installation migrates before anything else is up
+        class Down:
+            @property
+            def EMAIL_SENDER(self):
+                raise ConnectionError("down")
+
+        self.stored(self.VICTIM, status="pending")
+        with patch("constance.config", Down()):
+            self.migrate()
+
     @override_config(EMAIL_SENDER=OWN_ADDRESS)
     def test_more_messages_than_a_batch(self):
         migration = import_module("ngen.migrations.0048_mark_received_email_messages")
-        received = [
-            self.stored([{"name": "V", "email": "victim@other.test"}]) for _ in range(5)
-        ]
-        own = self.stored([{"name": "ngen", "email": OWN_ADDRESS}])
+        received = [self.stored(self.VICTIM) for _ in range(5)]
+        own = self.stored(self.OWN)
         with patch.object(migration, "BATCH", 2):
             self.migrate()
         self.assertTrue(all(self.is_inbound(message) for message in received))
         self.assertFalse(self.is_inbound(own))
+
+    @override_config(EMAIL_SENDER=OWN_ADDRESS)
+    def test_marking_twice_changes_nothing(self):
+        own, received = self.stored(self.OWN), self.stored(self.VICTIM)
+        self.migrate()
+        self.migrate()
+        self.assertFalse(self.is_inbound(own))
+        self.assertTrue(self.is_inbound(received))
 
 
 class TestActionPermissionWithSeveralPermissions(TestCase):

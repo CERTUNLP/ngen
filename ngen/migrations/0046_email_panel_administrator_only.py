@@ -7,7 +7,7 @@ from django.db.models import Q
 # ngen/fixtures/group.json. Groups made by hand are never in this list
 SHIPPED_GROUPS = ("Analist", "Incident Responder", "Network Admin")
 
-QUEUE_PERMISSIONS = ("send_emailmessage", "discard_emailmessage", "cancel_emailmessage")
+QUEUE_PERMISSIONS = ("send_emailmessage", "cancel_emailmessage")
 
 
 def keep_the_email_panel_for_administrators(apps, schema_editor):
@@ -40,7 +40,7 @@ def keep_the_email_panel_for_administrators(apps, schema_editor):
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("ngen", "0045_email_discard_cancel_permissions"),
+        ("ngen", "0045_email_cancel_permission"),
         ("auth", "0012_alter_user_first_name_max_length"),
         ("contenttypes", "0002_remove_content_type_name"),
     ]

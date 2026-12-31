@@ -55,10 +55,9 @@ class CustomPermissionSupport(models.Model):
             # Queueing it (add_emailmessage) is not putting it on the wire:
             # sending, resending and retrying ask for send_emailmessage.
             # Taking it off the queue is not editing it (change_emailmessage)
-            # either: a pending one is discarded, one on its way is cancelled
+            # either: a pending one, or one on its way, is cancelled
             ("send_emailmessage", "Can send queued email messages"),
-            ("discard_emailmessage", "Can discard pending email messages"),
-            ("cancel_emailmessage", "Can cancel email messages being sent"),
+            ("cancel_emailmessage", "Can cancel queued email messages"),
             # The contact lookup tool. The view asked for these before they
             # existed, so only superusers could use it
             ("can_do_whois", "Can use the contact lookup"),

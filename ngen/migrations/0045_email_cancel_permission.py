@@ -5,18 +5,19 @@
 from django.db import migrations
 
 NEW_PERMISSIONS = {
-    "discard_emailmessage": "Can discard pending email messages",
-    "cancel_emailmessage": "Can cancel email messages being sent",
+    "cancel_emailmessage": "Can cancel queued email messages",
 }
 
 
 def grant_to_queuers(apps, schema_editor):
     """
-    Discarding and cancelling were POST actions of the viewset, so the model
-    permissions asked for add_emailmessage, as they did for sending. Every
-    group, and every user with the permission of their own, that could take a
-    message off the queue yesterday keeps doing it today, the shipped groups
-    and the ones made by hand alike.
+    Taking a message off the queue was two POST actions of the viewset,
+    discard for a pending message and cancel for one on its way, and the model
+    permissions asked for add_emailmessage for both, as they did for sending.
+    They are one action now, cancel, with one permission: every group, and
+    every user with the permission of their own, that could take a message
+    off the queue yesterday keeps doing it today, the shipped groups and the
+    ones made by hand alike.
     """
     Group = apps.get_model("auth", "Group")
     Permission = apps.get_model("auth", "Permission")
@@ -84,8 +85,7 @@ class Migration(migrations.Migration):
                     ("view_dashboard_network_admin", "View Dashboard as network admin"),
                     ("view_about_page", "View About page"),
                     ("send_emailmessage", "Can send queued email messages"),
-                    ("discard_emailmessage", "Can discard pending email messages"),
-                    ("cancel_emailmessage", "Can cancel email messages being sent"),
+                    ("cancel_emailmessage", "Can cancel queued email messages"),
                     ("can_do_whois", "Can use the contact lookup"),
                     (
                         "can_do_whois_full",

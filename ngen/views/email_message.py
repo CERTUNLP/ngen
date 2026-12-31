@@ -52,8 +52,7 @@ class EmailMessageViewSet(viewsets.ReadOnlyModelViewSet):
         "resend": "ngen.send_emailmessage",
         "retry": "ngen.send_emailmessage",
         "send_email": ["ngen.add_emailmessage", "ngen.send_emailmessage"],
-        "discard": "ngen.discard_emailmessage",
-        "cancel_dispatched": "ngen.cancel_emailmessage",
+        "cancel": "ngen.cancel_emailmessage",
     }
 
     def get_serializer_class(self):
@@ -125,8 +124,8 @@ class EmailMessageViewSet(viewsets.ReadOnlyModelViewSet):
         pending = models.EmailMessage.objects.filter(
             status=models.EmailMessage.Status.PENDING, is_inbound=False
         )
-        # the rows are held while they change, so that what is dispatched is
-        # exactly what was pending: nothing discarded or sent in between
+        # the rows are held while they change, so that two of these at once
+        # do not dispatch the same message twice
         with transaction.atomic():
             ids = list(pending.select_for_update().values_list("id", flat=True))
             models.EmailMessage.objects.filter(id__in=ids).update(
@@ -195,56 +194,34 @@ class EmailMessageViewSet(viewsets.ReadOnlyModelViewSet):
     @action(
         detail=True,
         methods=["post"],
-        url_path="discard",
-        permission_classes=[ActionPermission],
-    )
-    def discard(self, request, pk=None):
-        email_message = self.get_object()
-        if email_message.status == models.EmailMessage.Status.SENT:
-            return Response(
-                {"error": "Cannot discard an already sent email"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        if email_message.status == models.EmailMessage.Status.FAILED:
-            return Response(
-                {"error": "Cannot discard an already failed email"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        if email_message.status == models.EmailMessage.Status.CANCELLED:
-            return Response(
-                {"error": "Email already discarded"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        reason = request.data.get("reason", "cancelado por usuario")
-        email_message.status = models.EmailMessage.Status.CANCELLED
-        email_message.last_error = reason
-        email_message.save(update_fields=["status", "last_error"])
-        logger.info(
-            "EmailQueue.discard: id=%s cancelled reason='%s' user=%s",
-            email_message.id,
-            reason,
-            request.user,
-        )
-        return Response({"status": "discarded", "id": email_message.id})
-
-    @action(
-        detail=True,
-        methods=["post"],
         url_path="cancel",
         permission_classes=[ActionPermission],
     )
-    def cancel_dispatched(self, request, pk=None):
+    def cancel(self, request, pk=None):
+        """
+        Takes a message off the queue, whether it is still waiting to be sent
+        or already on its way: it ends up cancelled either way, and the worker
+        skips a cancelled message.
+        """
         email_message = self.get_object()
         if email_message.status not in (
+            models.EmailMessage.Status.PENDING,
             models.EmailMessage.Status.SENDING,
             models.EmailMessage.Status.RETRYING,
         ):
             return Response(
-                {"error": "Only dispatched emails can be cancelled"},
+                {"error": "Only pending or dispatched emails can be cancelled"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         email_message.status = models.EmailMessage.Status.CANCELLED
-        email_message.save(update_fields=["status"])
+        updated = ["status"]
+        # why it was cancelled, when the client says so: kept where the queue
+        # shows the last thing that happened to a message
+        reason = request.data.get("reason") if isinstance(request.data, dict) else None
+        if isinstance(reason, str) and reason.strip():
+            email_message.last_error = reason.strip()[:2000]
+            updated.append("last_error")
+        email_message.save(update_fields=updated)
         logger.info(
             "EmailQueue.cancel: id=%s cancelled by user=%s",
             email_message.id,
