@@ -105,6 +105,9 @@ class EventViewSet(BaseCommunicationChannelsViewSet):
         "simulate_event": "ngen.add_event",  # use create event permission for simulate action
         "import_playbook_tasks": "ngen.add_todotask",
     }
+    # Whose events the solved mark actions reach: the ones the user may mark
+    # here, or only the ones of their networks in the network admin API
+    solved_mark_as_network_admin = False
 
     @action(
         methods=["POST"],
@@ -139,7 +142,10 @@ class EventViewSet(BaseCommunicationChannelsViewSet):
         it, but the mark it still holds may be taken away.
         """
         event = get_object_or_404(models.Event.objects.select_for_update(), uuid=uuid)
-        if not models.Event.solvable_by(request.user).filter(pk=event.pk).exists():
+        solvable = models.Event.solvable_by(
+            request.user, as_network_admin=self.solved_mark_as_network_admin
+        )
+        if not solvable.filter(pk=event.pk).exists():
             return None, Response(
                 {"detail": gettext_lazy("User is not a contact of the network")},
                 status=status.HTTP_403_FORBIDDEN,
@@ -402,6 +408,7 @@ class WithoutCommunicationChannels:
 
 class NetworkAdminEventViewSet(WithoutCommunicationChannels, EventViewSet):
     serializer_class = serializers.NetworkAdminEventSerializer
+    solved_mark_as_network_admin = True
     filterset_class = NetworkAdminEventFilter
     # Not by the reporter, whom their serializer leaves out
     ordering_fields = [f for f in EventViewSet.ordering_fields if f != "reporter"]
@@ -452,6 +459,9 @@ class CaseViewSet(BaseCommunicationChannelsViewSet):
         "mark_solved": "ngen.can_mark_event_as_solved",
         "unmark_solved": "ngen.can_mark_event_as_solved",
     }
+    # Whose events the solved mark actions reach: the ones the user may mark
+    # here, or only the ones of their networks in the network admin API
+    solved_mark_as_network_admin = False
 
     def get_queryset(self):
         return models.Case.with_solved_events(super().get_queryset())
@@ -463,9 +473,12 @@ class CaseViewSet(BaseCommunicationChannelsViewSet):
         answer would otherwise tell how many events a case of others holds.
         """
         case = get_object_or_404(models.Case.objects.select_for_update(), pk=pk)
-        if not case.solvable_events(self.request.user).exists():
-            # Only whoever lists every case is told that it has nothing to mark
-            if not self.request.user.has_perm("ngen.view_case"):
+        as_network_admin = self.solved_mark_as_network_admin
+        if not case.solvable_events(self.request.user, as_network_admin).exists():
+            # Only whoever lists every case here is told that it has nothing
+            # to mark: the network admin API lists the cases with an event of
+            # the networks of the user and no other
+            if as_network_admin or not self.request.user.has_perm("ngen.view_case"):
                 raise Http404
         return case
 
@@ -485,7 +498,9 @@ class CaseViewSet(BaseCommunicationChannelsViewSet):
         alone and counted in `skipped`. The case itself is not modified.
         """
         case = self.solved_mark_case(pk)
-        return Response(case.mark_events_as_solved(request.user))
+        return Response(
+            case.mark_events_as_solved(request.user, self.solved_mark_as_network_admin)
+        )
 
     @action(
         methods=["POST"],
@@ -501,11 +516,16 @@ class CaseViewSet(BaseCommunicationChannelsViewSet):
         `/case/<pk>/unmarksolved/`.
         """
         case = self.solved_mark_case(pk)
-        return Response(case.unmark_events_as_solved(request.user))
+        return Response(
+            case.unmark_events_as_solved(
+                request.user, self.solved_mark_as_network_admin
+            )
+        )
 
 
 class NetworkAdminCaseViewSet(WithoutCommunicationChannels, CaseViewSet):
     serializer_class = serializers.NetworkAdminCaseSerializer
+    solved_mark_as_network_admin = True
     # Not by the addresses of the events: in a case shared with another
     # network a hit would reveal an address that is not theirs
     search_fields = ["name", "uuid"]
